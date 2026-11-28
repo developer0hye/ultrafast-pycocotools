@@ -32,9 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, python: '3.8', numpy: '1'}
+          # setup-python has no 3.8 or 3.9 builds for Ubuntu 26.04.
+          - {os: ubuntu-22.04, python: '3.8', numpy: '1'}
           - {os: ubuntu-24.04-arm, python: '3.12', numpy: '2'}
-          - {os: ubuntu-latest, python: '3.9', numpy: '1'}
+          - {os: ubuntu-22.04, python: '3.9', numpy: '1'}
           - {os: ubuntu-latest, python: '3.12', numpy: '1'}
           - {os: ubuntu-latest, python: '3.12', numpy: '2'}
           - {os: ubuntu-latest, python: '3.14', numpy: '2'}
