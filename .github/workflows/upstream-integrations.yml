@@ -81,12 +81,13 @@ jobs:
         run: python -m pytest -q tests/test_rfdetr_integration.py --junitxml=rfdetr-adapter-tests.xml
       - name: RF-DETR's own COCO metric and evaluation callback tests
         working-directory: upstream/rf-detr
-        run: >-
-          python -m pytest -q -p no:cacheprovider
-          tests/training/test_coco_map.py
-          tests/training/callbacks/test_coco_eval_callback.py
-          tests/training/test_build_trainer.py
-          --junitxml=${{ github.workspace }}/rfdetr-upstream-tests.xml
+        run: |
+          if [ -d tests/training/coco_map ]; then
+            tests=(tests/training/coco_map tests/training/callbacks/coco_eval tests/training/trainer/test_build_trainer*.py)
+          else
+            tests=(tests/training/test_coco_map.py tests/training/callbacks/test_coco_eval_callback.py tests/training/test_build_trainer.py)
+          fi
+          python -m pytest -q -p no:cacheprovider "${tests[@]}" --junitxml=${{ github.workspace }}/rfdetr-upstream-tests.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
