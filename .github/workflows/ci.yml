@@ -38,7 +38,7 @@ jobs:
           - {os: ubuntu-latest, python: '3.12', numpy: '1'}
           - {os: ubuntu-latest, python: '3.12', numpy: '2'}
           - {os: ubuntu-latest, python: '3.14', numpy: '2'}
-          - {os: macos-latest, python: '3.12', numpy: '2'}
+          - {os: macos-latest, python: '3.15', numpy: '2'}
           - {os: windows-latest, python: '3.12', numpy: '2'}
     defaults:
       run:
@@ -61,6 +61,14 @@ jobs:
         run: python bench/fetch_lvis_fixture.py
       - name: Full API, metric parity and determinism suite
         run: python -m pytest -q --strict-markers --junitxml=test-results.xml
+      - name: Compare every official COCO val2017 mask with pycocotools
+        if: runner.os == 'macOS' || (runner.os == 'Linux' && matrix.python == '3.12' && matrix.numpy == '2')
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 \
+            https://s3.amazonaws.com/images.cocodataset.org/annotations/annotations_trainval2017.zip \
+            -o "$RUNNER_TEMP/coco-annotations.zip"
+          unzip -j "$RUNNER_TEMP/coco-annotations.zip" annotations/instances_val2017.json -d "$RUNNER_TEMP"
+          python scripts/check_coco_masks.py "$RUNNER_TEMP/instances_val2017.json"
       - name: Generate data and compare scorers in separate processes
         run: python bench/reproduce.py quick --out bench/out/ci-quick
       - name: Compare compact file inputs against the reference

@@ -48,6 +48,20 @@ fn c_i32(x: f64) -> i32 {
     }
 }
 
+/// Match the multiply-add contraction in the macOS and Linux arm64
+/// pycocotools wheels. The x86-64 wheels round the product separately.
+#[inline]
+fn polygon_mul_add(a: f64, b: f64, c: f64) -> f64 {
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+    {
+        a * b + c
+    }
+}
+
 /// `(t / h, t % h)` for a fixed column height `h`, and `(0, 0)` when `h` is 0
 /// (as `to_bbox` does), without a hardware divide.
 ///
@@ -894,11 +908,11 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
     x.clear();
     y.clear();
     for j in 0..k {
-        x.push(c_i32(scale * xy[j * 2] + 0.5));
+        x.push(c_i32(polygon_mul_add(scale, xy[j * 2], 0.5)));
     }
     x.push(x[0]);
     for j in 0..k {
-        y.push(c_i32(scale * xy[j * 2 + 1] + 0.5));
+        y.push(c_i32(polygon_mul_add(scale, xy[j * 2 + 1], 0.5)));
     }
     y.push(y[0]);
 
@@ -953,13 +967,19 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
             let s = (ye - ys) as f64 / dx as f64;
             for d in 0..=dx {
                 let t = if flip { dx - d } else { d };
-                point(t.wrapping_add(xs), c_i32(ys as f64 + s * t as f64 + 0.5));
+                point(
+                    t.wrapping_add(xs),
+                    c_i32(polygon_mul_add(s, t as f64, ys as f64) + 0.5),
+                );
             }
         } else {
             let s = (xe - xs) as f64 / dy as f64;
             for d in 0..=dy {
                 let t = if flip { dy - d } else { d };
-                point(c_i32(xs as f64 + s * t as f64 + 0.5), t.wrapping_add(ys));
+                point(
+                    c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5),
+                    t.wrapping_add(ys),
+                );
             }
         }
     }
@@ -1166,11 +1186,11 @@ mod tests {
         x.clear();
         y.clear();
         for j in 0..k {
-            x.push(c_i32(scale * xy[j * 2] + 0.5));
+            x.push(c_i32(polygon_mul_add(scale, xy[j * 2], 0.5)));
         }
         x.push(x[0]);
         for j in 0..k {
-            y.push(c_i32(scale * xy[j * 2 + 1] + 0.5));
+            y.push(c_i32(polygon_mul_add(scale, xy[j * 2 + 1], 0.5)));
         }
         y.push(y[0]);
 
@@ -1196,14 +1216,14 @@ mod tests {
                 for d in 0..=dx {
                     let t = if flip { dx - d } else { d };
                     u.push(t.wrapping_add(xs));
-                    v.push(c_i32(ys as f64 + s * t as f64 + 0.5));
+                    v.push(c_i32(polygon_mul_add(s, t as f64, ys as f64) + 0.5));
                 }
             } else {
                 let s = (xe - xs) as f64 / dy as f64;
                 for d in 0..=dy {
                     let t = if flip { dy - d } else { d };
                     v.push(t.wrapping_add(ys));
-                    u.push(c_i32(xs as f64 + s * t as f64 + 0.5));
+                    u.push(c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5));
                 }
             }
         }

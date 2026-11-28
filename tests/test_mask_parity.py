@@ -152,6 +152,20 @@ def test_frpoly(poly, hw):
     assert ref.merge(a)["counts"] == ours.merge(b)["counts"]
 
 
+@pytest.mark.parametrize(
+    "poly,h,w",
+    [
+        ([1.1, 398.61, 0.0, 245.55, 19.82, 214.72], 490, 640),
+        ([0.24, 316.69, 0.0, 311.29, 3.96, 306.38], 375, 500),
+    ],
+    ids=["coco-1213103", "coco-1492903"],
+)
+def test_frpoly_matches_platform_reference_at_rounding_boundaries(poly, h, w):
+    # These triangles isolate edges from COCO val2017 that differ by one
+    # pixel when the edge trace uses separate rounding on Apple Silicon.
+    assert ours.frPyObjects([poly], h, w) == ref.frPyObjects([poly], h, w)
+
+
 def test_frbbox_and_single_object_forms():
     boxes = [[1.0, 2.0, 10.0, 12.0], [0.0, 0.0, 3.5, 4.5]]
     # pycocotools routes a *list* of boxes to frBbox, which is typed to accept
