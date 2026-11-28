@@ -36,6 +36,7 @@ results from different reports should not be combined into one comparison.
 
 - [Apple M2 desktop (0.1.6)](../benchmark-apple-m2.md)
 - [i5-10400 / RTX 3070 server (0.1.6)](../benchmark-rtx3070.md)
+- [Polygon rasterization scratch buffers](../raster-crossing-buffers.md)
 
 ## Per-release optimization notes (historical)
 

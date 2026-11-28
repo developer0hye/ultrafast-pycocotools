@@ -871,16 +871,13 @@ pub fn rle_fr_poly(xy: &[f64], h: u32, w: u32) -> Rle {
 
 /// Reusable working buffers for [`rle_fr_poly_into`].
 ///
-/// Rasterising a polygon needs five temporary vectors. A COCO-scale
-/// segmentation run does that ~70k times, and the allocator traffic was 80% of
-/// the segm setup cost before these were hoisted out; hand one of these per
-/// worker thread (`rayon`'s `map_init`) and the allocations disappear.
+/// Rasterising a polygon reuses the scaled vertices and linear crossings.
+/// A COCO-scale segmentation run does that ~70k times, so keep one set of
+/// buffers per worker thread (`rayon`'s `map_init`).
 #[derive(Default)]
 pub struct PolyScratch {
     x: Vec<i32>,
     y: Vec<i32>,
-    px: Vec<i32>,
-    py: Vec<i32>,
     a: Vec<u32>,
     parts: Vec<Rle>,
 }
@@ -917,10 +914,8 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
     }
     y.push(y[0]);
 
-    let px = &mut s.px;
-    let py = &mut s.py;
-    px.clear();
-    py.clear();
+    let a = &mut s.a;
+    a.clear();
     // `w - 1` on C's unsigned `siz`: for w == 0 it wraps to a huge value
     // rather than -1, which changes the comparison. Reproduce it.
     let x_max = (w as u64).wrapping_sub(1) as f64;
@@ -942,8 +937,9 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
                             yd = h as f64;
                         }
                         yd = yd.ceil();
-                        px.push(c_i32(xd));
-                        py.push(c_i32(yd));
+                        // Store the column-major index directly. C multiplies
+                        // in int and then casts to uint.
+                        a.push(c_i32(xd).wrapping_mul(h as i32).wrapping_add(c_i32(yd)) as u32);
                     }
                 }
             }
@@ -985,15 +981,7 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
         }
     }
 
-    // Column-major linear indices of the crossings, plus a sentinel at h*w.
-    let m = px.len();
-    let a = &mut s.a;
-    a.clear();
-    for j in 0..m {
-        // C does the multiply in `int` and then casts to `uint`; wrapping
-        // keeps us identical on the (pathological) overflow path.
-        a.push((px[j].wrapping_mul(h as i32).wrapping_add(py[j])) as u32);
-    }
+    // Append the sentinel after the column-major crossings.
     a.push((h as u64 * w as u64) as u32);
     a.sort_unstable();
 
