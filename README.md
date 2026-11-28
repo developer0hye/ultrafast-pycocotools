@@ -19,7 +19,7 @@ multithreaded Rust core (Rayon), exposed to Python through PyO3.
   lowest of all four evaluators on every task.
 - **Drop-in.** The same `COCO` / `COCOeval` API for `bbox`, `segm` and
   `keypoints`, plus the LVIS federated protocol. Prebuilt wheels for Linux,
-  macOS and Windows (CPython 3.8–3.14).
+  macOS and Windows (CPython 3.8–3.15).
 - **Per-batch precision, recall and F1.** Scored from the same matching as
   AP, per batch or accumulated over a validation loop: **0.26 ms** for a
   16-image batch and **0.09 s** for all of COCO val2017, **52–780× and 27–580×
