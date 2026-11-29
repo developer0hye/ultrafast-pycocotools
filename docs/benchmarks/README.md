@@ -14,6 +14,8 @@ results from different reports should not be combined into one comparison.
 
 ## Next release
 
+- [Paired i5-10400 and Apple M2 results](paired-i5-m2-20261129.md) covers all eight file workloads, NumPy batches and best-F1 sweeps against 0.1.16.
+
 - [COCO and LVIS evaluation on Apple M2](../all-evaluation-tasks.md) compares the performance branch with 0.1.16 across eight evaluation configurations.
 
 ## Comparisons with other evaluators

@@ -1,5 +1,7 @@
 # COCO and LVIS evaluation on Apple M2
 
+The [follow-up measurements on i5-10400 and M2](benchmarks/paired-i5-m2-20261129.md) cover the later batch and matching changes in this performance branch.
+
 Both source builds used rustc 1.98.0, maturin 1.14.1, CPython 3.15.0, NumPy 2.5.5 and
 `maturin build --release --locked` on a 16 GB Apple M2 MacBook Air running
 macOS 27.2.1. The baseline was release 0.1.16 (`b89b9cf`). The measured
