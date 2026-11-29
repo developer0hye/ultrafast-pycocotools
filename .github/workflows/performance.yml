@@ -44,7 +44,7 @@ jobs:
             if [ "$arm" = base ]; then src="$RUNNER_TEMP/perf-base"; fi
             python -m venv "$venv"
             "$venv/bin/python" -m pip install numpy==2.4.4 psutil==7.2.2 maturin==1.15.0
-            "$venv/bin/python" -m pip install --no-deps --no-build-isolation "$src"
+            PATH="$venv/bin:$PATH" "$venv/bin/python" -m pip install --no-deps --no-build-isolation "$src"
           done
       - name: Verify the real COCO and LVIS inputs
         working-directory: ${{ runner.temp }}
