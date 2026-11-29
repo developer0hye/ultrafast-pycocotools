@@ -1114,8 +1114,20 @@ pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
     if radius <= (h.min(w) - 1) / 2 {
         let side = radius * 2 + 1;
         let inner = h - 2 * radius;
+        // An all-zero column cannot belong to any surviving square.
+        // Starting the horizontal streaks at zero at the first occupied
+        // column therefore gives the same erosion as scanning the full image.
+        let mut occupied = mask
+            .chunks_exact(h)
+            .enumerate()
+            .filter(|(_, column)| column.contains(&1));
+        let Some((first, _)) = occupied.next() else {
+            return Rle::encode(&mask, rle.h, rle.w);
+        };
+        let end = occupied.next_back().map_or(first + 1, |(last, _)| last + 1);
         let mut across = vec![0usize; inner];
-        for x in 0..w {
+        let mask = &mut mask[first * h..end * h];
+        for x in 0..end - first {
             let column = &mask[x * h..(x + 1) * h];
             let mut zeros = column[..side - 1].iter().filter(|&&v| v == 0).count();
             for (y, streak) in across.iter_mut().enumerate() {
@@ -1813,6 +1825,31 @@ mod tests {
                         Rle::encode(&expected, h as u32, w as u32)
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_erosion_ignores_exterior_empty_columns() {
+        // Include masks on both canvas edges, interior offsets, and widths
+        // below, at and above the three-pixel erosion window.
+        let (h, w) = (9, 17);
+        for width in [1, 2, 3, 7, w] {
+            for left in [0, (w - width) / 2, w - width] {
+                let inside =
+                    |x: usize, y: usize| x >= left && x < left + width && (1..h - 1).contains(&y);
+                let solid: Vec<u8> = (0..h * w).map(|i| u8::from(inside(i / h, i % h))).collect();
+                let rim: Vec<u8> = (0..h * w)
+                    .map(|i| {
+                        let (x, y) = (i / h, i % h);
+                        u8::from(
+                            inside(x, y)
+                                && (x == left || x + 1 == left + width || y == 1 || y == h - 2),
+                        )
+                    })
+                    .collect();
+                let encode = |pixels: &[u8]| Rle::encode(pixels, h as u32, w as u32);
+                assert_eq!(rle_to_boundary(&encode(&solid), 0.0), encode(&rim));
             }
         }
     }

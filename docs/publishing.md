@@ -58,7 +58,7 @@ the tested wheels from the run's `distribution-*` artifacts and install with:
 
 ```bash
 python -m pip install --only-binary=ultrafast-pycocotools \
-  --find-links=dist ultrafast-pycocotools==0.1.14
+  --find-links=dist ultrafast-pycocotools==0.1.17
 ```
 
 Installing a compatible wheel requires no Rust compiler. Installing the source
@@ -75,12 +75,12 @@ After the build and Library CI pass, and the PyPI publisher is configured:
 3. Create and push `v<version>` at the tested commit on main.
 4. Explicitly run the release workflow on that tag with `publish=true`.
 
-For example, for version 0.1.14:
+For example, for version 0.1.17:
 
 ```bash
-git tag v0.1.14
-git push origin v0.1.14
-gh workflow run release.yml --ref v0.1.14 -f publish=true
+git tag v0.1.17
+git push origin v0.1.17
+gh workflow run release.yml --ref v0.1.17 -f publish=true
 ```
 
 The upload job publishes the exact artifacts that passed the build/test jobs in
@@ -89,7 +89,7 @@ not allow overwriting a released distribution: fixes require a new version.
 After publication, verify installation from PyPI in a fresh environment:
 
 ```bash
-python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.14
+python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.17
 python -c "import importlib.metadata as m; import ultrafast_pycocotools._ufcoco; print(m.version('ultrafast-pycocotools'))"
 ```
 
@@ -111,8 +111,8 @@ Create it right after the upload succeeds, on the same tag:
 3. Create it, attaching both files:
 
    ```bash
-   gh release create v0.1.14 --verify-tag --latest \
-     -t "v0.1.14: <one-line summary>" --notes-file notes.md \
+   gh release create v0.1.17 --verify-tag --latest \
+     -t "v0.1.17: <one-line summary>" --notes-file notes.md \
      SHA256SUMS pypi-verification.json
    ```
 
@@ -192,3 +192,11 @@ it make the AP path 1–8% faster on COCO val2017 with identical output digests.
 The declared Rust version is corrected to 1.83, which the locked dependencies
 already required. Those timings were measured before the version bump, not
 from the PyPI wheels.
+
+Version 0.1.16 corrected ARM64 polygon rasterization and added full COCO
+mask comparisons against the reference on native architectures.
+
+Version 0.1.17 speeds up COCO and LVIS evaluation and batch detection metrics.
+The [paired source-build report](benchmarks/paired-i5-m2-20261129.md) records
+wall time, CPU and peak memory on the i5-10400 and Apple M2. Required CI now
+checks repeated latency and memory regressions alongside numerical parity.

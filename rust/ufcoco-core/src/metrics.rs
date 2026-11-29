@@ -299,10 +299,30 @@ fn best_thresholds(
         rows
     };
     drop(keyed);
+    // Filtering a strictly distinct stream cannot introduce a score tie.
+    // In that case each live detection is its own cutoff at every IoU.
+    let distinct_macro = !micro && s_score.windows(2).all(|pair| pair[0] != pair[1]);
     let npig_total: i64 = npig.iter().sum();
     // Thresholds are independent; each computes only its own value. Small
     // inputs stay on the calling thread, as `outcomes()` does.
     let per_threshold = |t: usize| {
+        if distinct_macro {
+            let (mut cats, mut hits, mut positions) = (Vec::new(), Vec::new(), Vec::new());
+            for (i, &s) in s_score.iter().enumerate() {
+                let o = s_out[i * t_n + t];
+                if o != IGNORED && !s.is_nan() {
+                    positions.push(i as u32);
+                    cats.push(s_cat[i]);
+                    hits.push(o == TRUE_POSITIVE);
+                }
+            }
+            if positions.is_empty() {
+                return f64::INFINITY;
+            }
+            let pick = best_macro_cut(&cats, &hits, positions.len(), |j| j, npig, exhaustive);
+            return s_score[positions[pick] as usize];
+        }
+
         // Each distinct live score is one cut. Visit tied detections in stable
         // order and keep the last live score's bits (including signed zero).
         let (mut cuts, mut scores) = (Vec::new(), Vec::new());
@@ -348,7 +368,7 @@ fn best_thresholds(
         if micro {
             best
         } else {
-            scores[best_macro_cut(&cats, &hits, &cuts, npig, exhaustive)]
+            scores[best_macro_cut(&cats, &hits, cuts.len(), |j| cuts[j], npig, exhaustive)]
         }
     };
     if sequential {
@@ -388,36 +408,47 @@ pub fn sweep_tolerance(n_dets: usize, n_gt: usize) -> f64 {
 fn best_macro_cut(
     cats: &[u32],
     hits: &[bool],
-    cuts: &[usize],
+    n_cuts: usize,
+    cut_at: impl Fn(usize) -> usize,
     npig: &[i64],
     exhaustive: bool,
 ) -> usize {
     // Categories with ground truth, in ascending id: the macro mean's order.
-    let mut column = vec![u32::MAX; npig.len()];
-    let mut n_gt = 0usize;
-    for (k, &v) in npig.iter().enumerate() {
-        if v > 0 {
-            column[k] = n_gt as u32;
-            n_gt += 1;
-        }
-    }
-    let cols: Vec<u32> = cats.iter().map(|&k| column[k as usize]).collect();
-    if n_gt == 0 || cols.iter().all(|&k| k == u32::MAX) {
-        // Every cut scores 0; the highest threshold wins.
+    let n_gt = npig.iter().filter(|&&v| v > 0).count();
+    if n_gt == 0 {
         return 0;
     }
-    let npig_gt: Vec<i64> = npig.iter().copied().filter(|&v| v > 0).collect();
+    let (mapped, counts);
+    let (cols, npig_gt) = if n_gt == npig.len() {
+        (cats, npig)
+    } else {
+        let mut column = vec![u32::MAX; npig.len()];
+        let mut positive = Vec::with_capacity(n_gt);
+        for (k, &v) in npig.iter().enumerate() {
+            if v > 0 {
+                column[k] = positive.len() as u32;
+                positive.push(v);
+            }
+        }
+        mapped = cats.iter().map(|&k| column[k as usize]).collect::<Vec<_>>();
+        if mapped.iter().all(|&k| k == u32::MAX) {
+            return 0;
+        }
+        counts = positive;
+        (mapped.as_slice(), counts.as_slice())
+    };
 
-    let mut candidates: Vec<usize> = if exhaustive {
-        (0..cuts.len()).collect()
+    let candidates: Vec<usize> = if exhaustive {
+        (0..n_cuts).collect()
     } else {
         let mut tp = vec![0i64; n_gt];
         let mut fp = vec![0i64; n_gt];
         let mut f1 = vec![0.0f64; n_gt];
-        let mut running = Vec::with_capacity(cuts.len());
-        let mut moved = Vec::with_capacity(cuts.len());
+        let mut running = Vec::with_capacity(n_cuts);
+        let mut moved = Vec::with_capacity(n_cuts);
         let (mut total, mut next, mut counted, mut last) = (0.0f64, 0usize, 0usize, usize::MAX);
-        for &c in cuts {
+        for j in 0..n_cuts {
+            let c = cut_at(j);
             while next <= c {
                 let k = cols[next];
                 if k != u32::MAX {
@@ -440,11 +471,10 @@ fn best_macro_cut(
         }
         let top = running.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let margin = 2.0 * sweep_tolerance(cats.len(), n_gt);
-        (0..cuts.len())
+        (0..n_cuts)
             .filter(|&j| moved[j] && running[j] >= top - margin)
             .collect()
     };
-    candidates.sort_unstable();
 
     // Exact macro F1 at the candidates, walking the detections once.
     let mut tp = vec![0i64; n_gt];
@@ -452,7 +482,8 @@ fn best_macro_cut(
     let mut next = 0usize;
     let (mut at, mut top) = (candidates[0], f64::NEG_INFINITY);
     for &j in &candidates {
-        while next <= cuts[j] {
+        let c = cut_at(j);
+        while next <= c {
             let k = cols[next];
             if k != u32::MAX {
                 if hits[next] {
@@ -671,8 +702,8 @@ mod tests {
 
     #[test]
     fn candidate_search_equals_exhaustive_search() {
-        // Coarse scores (many ties), ignored detections and two categories
-        // without ground truth.
+        // Replay the original tied-score cases, then include continuous scores
+        // and inputs where all categories have ground truth.
         let mut seed = 7u64;
         let mut next = || {
             seed = seed
@@ -680,13 +711,18 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (seed >> 11) as f64 / (1u64 << 53) as f64
         };
-        for _ in 0..20 {
+        for case in 0..40 {
             let n = 3000;
             let (mut cats, mut scores, mut outcome) = (Vec::new(), Vec::new(), Vec::new());
             for _ in 0..n {
                 let c = (next() * 12.0) as i64;
                 cats.push(c);
-                scores.push((next() * 100.0).round() / 100.0);
+                let raw = next();
+                scores.push(if case < 20 || case % 2 == 0 {
+                    (raw * 100.0).round() / 100.0
+                } else {
+                    raw
+                });
                 for _ in 0..2 {
                     let u = next();
                     outcome.push(if c < 2 || u > 0.55 {
@@ -701,7 +737,13 @@ mod tests {
             let ids: Vec<i64> = (0..12).collect();
             let npig: Vec<i64> = ids
                 .iter()
-                .map(|&c| if c < 2 { 0 } else { 150 + c })
+                .map(|&c| {
+                    if c < 2 && (case < 20 || case % 4 < 2) {
+                        0
+                    } else {
+                        150 + c
+                    }
+                })
                 .collect();
             for micro in [false, true] {
                 let fast = summarize(

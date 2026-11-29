@@ -88,8 +88,8 @@ def peak_rss_mb() -> float:
     import resource
 
     ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    # Linux reports KB, macOS bytes.
-    return ru / 1e3 if sys.platform.startswith("linux") else ru / 1e6
+    # Linux reports KiB, macOS bytes.
+    return (ru * 1024 if sys.platform.startswith("linux") else ru) / 1e6
 
 
 def cpu_load_percent() -> float:

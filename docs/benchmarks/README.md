@@ -1,7 +1,7 @@
 # Benchmarks and validation reports
 
-The [project README](../../README.md) shows one headline measurement: the
-current release on a single host. Everything else is collected here. Each
+The [project README](../../README.md) links the paired release comparison and the
+four-library COCO val2017 benchmark. Each
 report states its own version, host, inputs, method and raw evidence, so
 results from different reports should not be combined into one comparison.
 
@@ -12,7 +12,7 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
-## Next release
+## 0.1.17 compared with 0.1.16
 
 - [Paired i5-10400 and Apple M2 results](paired-i5-m2-20261129.md) covers all eight file workloads, NumPy batches and best-F1 sweeps against 0.1.16.
 

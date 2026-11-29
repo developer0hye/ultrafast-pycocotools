@@ -42,11 +42,10 @@ example JSON files (~5.5 MiB total), checks pinned SHA-256 hashes, and runs the
 LVIS tests against lvis 0.5.3. A failed download/hash check fails the job.
 No image files are downloaded. `lvis-test` dependencies are installed on all
 three operating systems, with Matplotlib using its noninteractive Agg backend. Logs and JUnit reports are retained for
-14 days, including on failure. Timing is not a pass/fail threshold on shared
-hosted runners.
+14 days, including on failure.
 
 The required **CI** check succeeds only when every Python matrix entry, both
-Rust builds and the RF-DETR, Ultralytics and SAHI integration jobs succeed. Failed, cancelled or skipped prerequisite jobs make that
+Rust builds, paired performance checks on Linux and macOS, and the RF-DETR, Ultralytics and SAHI integration jobs succeed. Failed, cancelled or skipped prerequisite jobs make that
 check fail. The `main` branch requires this check on an up-to-date commit;
 administrators are included in enforcement. Force pushes and branch deletion
 are disabled. Changes are tested on a branch before main is updated; pull requests use the
@@ -91,3 +90,32 @@ Include the reduced JSON's `case` and provenance in
 `tests/data/parity_regressions/` with the fix. Both profiles replay every file
 in that directory. The ARM64 triangle in the corpus was generated independently
 and reproduced a polygon rounding difference in version 0.1.14.
+
+## Paired speed and memory checks
+
+The [performance workflow](../.github/workflows/performance.yml) builds both
+revisions with the same release flags, compiler, Python and NumPy on x86-64
+Linux and Apple Silicon. Pull requests compare against the base commit.
+Pushes and scheduled runs compare against the most recent version tag on the
+first-parent history before the tested commit.
+
+Each runner alternates build order over six paired rounds at one and two
+Rayon threads. The file benchmarks cover COCO val2017 bbox, segmentation and
+pose, the boundary fixture, and bbox and segmentation with both LVIS
+protocols. The batch benchmarks cover 16 update configurations and 12 best-F1
+sweeps with continuous, rounded and identical scores. Complete file output
+digests and statistics, and batch result digests, must agree. Raw timings,
+peak RSS, digests and build revisions are retained as workflow artifacts.
+
+A workload is flagged when at least five of its six pairs exceed the allowance.
+The wall-time allowance is 10% for files, batch update medians, update p90
+and sweeps. File peak RSS must increase by both 5% and 4 MB to fail.
+Flagged files and sweeps fail the job. For a flagged batch update, run six
+fresh pairs of that workload alone at 2,200 repetitions per build with 100
+warmups. Three pairs exceeding the same 10% allowance for median or p90
+fail the job. Both reports are retained. Changed digests and missing samples
+fail immediately. Smaller changes can be seen in the raw data. A separate two-thread test
+executes 22,000 reset cycles with three read-only 16-image updates and a
+compute per cycle. It checks result and input digests and samples RSS every
+2,000 cycles. The median of the last three samples may exceed the median
+of the first three by at most 8 MiB.
