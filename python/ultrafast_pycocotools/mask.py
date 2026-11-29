@@ -79,10 +79,9 @@ def toBbox(rleObjs: Any) -> np.ndarray:
 def toBoundary(rleObjs: Any, dilation_ratio: float = 0.02) -> Any:
     """Boundary mask(s) for Boundary IoU (Cheng et al., CVPR 2021).
 
-    Extension — pycocotools has no equivalent. The boundary is the mask minus
-    its erosion by ``round(dilation_ratio * image_diagonal)`` pixels, computed
-    on a zero-padded canvas so a mask touching the image border still has a
-    boundary there.
+    Subtract the erosion from the mask on a zero-padded canvas, including
+    the image border. The radius in pixels is ``dilation_ratio * image_diagonal``
+    rounded to the nearest integer (positive halves round up), with a minimum of one.
     """
     if isinstance(rleObjs, list):
         return _mask.toBoundary(rleObjs, dilation_ratio)

@@ -171,8 +171,9 @@ Each worker retains one category's working data. IoU matrices are reused across
 area ranges, preserving the reference amount of IoU computation.
 
 After matching, an image keeps one outcome byte per (detection, threshold):
-ignored, true positive or false positive. Its match table stays in per-worker
-scratch unless `evalImgs` or `per_instance` report it. Accumulation gathers the
+ignored, true positive or false positive. The matcher initializes each row from
+the unmatched detection and overwrites a byte when it finds a match. It stores
+match indices only when `evalImgs` or `per_instance` need them. Accumulation gathers the
 outcomes in score order once per area range. Between true positives `tp` is
 fixed and `fp + tp + EPS` never decreases, so precision never rises there and
 every suffix maximum of the precision curve (the reference envelope) is

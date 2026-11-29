@@ -164,26 +164,21 @@ impl Rle {
         let (mut xs, mut ys) = (w, h);
         let (mut xe, mut ye) = (0u32, 0u32);
         let mut cc: u32 = 0;
-        let mut xp: u32 = 0;
         let mut area: u32 = 0;
-        for j in 0..m {
-            let count = self.cnts[j];
-            cc = cc.wrapping_add(count);
-            let t = cc.wrapping_sub((j % 2) as u32);
-            let (x, y) = divider.split(t);
-            if j % 2 == 0 {
-                xp = x;
-            } else {
-                area = area.wrapping_add(count);
-                if xp < x {
-                    ys = 0;
-                    ye = h.saturating_sub(1);
-                }
+        for pair in self.cnts.chunks_exact(2) {
+            cc = cc.wrapping_add(pair[0]);
+            let (x0, y0) = divider.split(cc);
+            cc = cc.wrapping_add(pair[1]);
+            let (x1, y1) = divider.split(cc.wrapping_sub(1));
+            area = area.wrapping_add(pair[1]);
+            if x0 < x1 {
+                ys = 0;
+                ye = h.saturating_sub(1);
             }
-            xs = xs.min(x);
-            xe = xe.max(x);
-            ys = ys.min(y);
-            ye = ye.max(y);
+            xs = xs.min(x0).min(x1);
+            xe = xe.max(x0).max(x1);
+            ys = ys.min(y0).min(y1);
+            ye = ye.max(y0).max(y1);
         }
         (
             [
@@ -368,6 +363,18 @@ fn decode_counts_as<const ESCAPED: bool>(s: &[u8]) -> Vec<u32> {
     let mut cnts: Vec<u32> = Vec::with_capacity(s.len());
     let mut p = 0usize;
     while p < s.len() {
+        // Small signed deltas fit in one character (ASCII 48..79).
+        // They never contain the JSON backslash escape. Sign-extend the
+        // five bits and add the same previous run as the general decoder.
+        let digit = s[p].wrapping_sub(48);
+        if digit < 32 {
+            let delta = i32::from(digit ^ 16) - 16;
+            let n = cnts.len();
+            let previous = if n > 2 { cnts[n - 2] } else { 0 };
+            cnts.push(previous.wrapping_add_signed(delta));
+            p += 1;
+            continue;
+        }
         let mut x: i64 = 0;
         let mut k = 0u32;
         let mut more = true;
@@ -871,16 +878,13 @@ pub fn rle_fr_poly(xy: &[f64], h: u32, w: u32) -> Rle {
 
 /// Reusable working buffers for [`rle_fr_poly_into`].
 ///
-/// Rasterising a polygon needs five temporary vectors. A COCO-scale
-/// segmentation run does that ~70k times, and the allocator traffic was 80% of
-/// the segm setup cost before these were hoisted out; hand one of these per
-/// worker thread (`rayon`'s `map_init`) and the allocations disappear.
+/// Rasterising a polygon reuses the scaled vertices and linear crossings.
+/// A COCO-scale segmentation run does that ~70k times, so keep one set of
+/// buffers per worker thread (`rayon`'s `map_init`).
 #[derive(Default)]
 pub struct PolyScratch {
     x: Vec<i32>,
     y: Vec<i32>,
-    px: Vec<i32>,
-    py: Vec<i32>,
     a: Vec<u32>,
     parts: Vec<Rle>,
 }
@@ -917,10 +921,8 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
     }
     y.push(y[0]);
 
-    let px = &mut s.px;
-    let py = &mut s.py;
-    px.clear();
-    py.clear();
+    let a = &mut s.a;
+    a.clear();
     // `w - 1` on C's unsigned `siz`: for w == 0 it wraps to a huge value
     // rather than -1, which changes the comparison. Reproduce it.
     let x_max = (w as u64).wrapping_sub(1) as f64;
@@ -942,8 +944,9 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
                             yd = h as f64;
                         }
                         yd = yd.ceil();
-                        px.push(c_i32(xd));
-                        py.push(c_i32(yd));
+                        // Store the column-major index directly. C multiplies
+                        // in int and then casts to uint.
+                        a.push(c_i32(xd).wrapping_mul(h as i32).wrapping_add(c_i32(yd)) as u32);
                     }
                 }
             }
@@ -985,15 +988,7 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
         }
     }
 
-    // Column-major linear indices of the crossings, plus a sentinel at h*w.
-    let m = px.len();
-    let a = &mut s.a;
-    a.clear();
-    for j in 0..m {
-        // C does the multiply in `int` and then casts to `uint`; wrapping
-        // keeps us identical on the (pathological) overflow path.
-        a.push((px[j].wrapping_mul(h as i32).wrapping_add(py[j])) as u32);
-    }
+    // Append the sentinel after the column-major crossings.
     a.push((h as u64 * w as u64) as u32);
     a.sort_unstable();
 
@@ -1103,57 +1098,44 @@ pub fn rle_fr_uncompressed(counts: &[u32], h: u32, w: u32) -> Rle {
 /// faster-coco-eval, and it is an *extension* — pycocotools has no equivalent.
 /// The erosion uses a 3x3 structuring element applied `dilation` times on a
 /// 1-pixel zero-padded canvas, so mask pixels touching the image border count
-/// as boundary.
+/// as boundary. Preserve the released half-up rounding for positive radii.
+/// In particular a 375x500 mask at 0.02 uses 13 iterations.
 pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
     let (h, w) = (rle.h as usize, rle.w as usize);
     if h == 0 || w == 0 {
         return rle.clone();
     }
     let img_diag = ((h * h + w * w) as f64).sqrt();
-    let mut dilation = (dilation_ratio * img_diag).round() as i64;
-    if dilation < 1 {
-        dilation = 1;
-    }
-    let mask = rle.decode(); // column-major, h*w
-
-    // Pad by one so border-touching pixels erode away.
-    let (ph, pw) = (h + 2, w + 2);
-    let mut cur = vec![0u8; ph * pw];
-    for xx in 0..w {
-        for yy in 0..h {
-            cur[(xx + 1) * ph + (yy + 1)] = mask[xx * h + yy];
-        }
-    }
-    let mut next = vec![0u8; ph * pw];
-    for _ in 0..dilation {
-        // 3x3 min filter; the padded ring stays 0 and keeps eroding inward.
-        for xx in 1..pw - 1 {
-            for yy in 1..ph - 1 {
-                let mut v = 1u8;
-                'k: for dx in 0..3 {
-                    for dy in 0..3 {
-                        if cur[(xx + dx - 1) * ph + (yy + dy - 1)] == 0 {
-                            v = 0;
-                            break 'k;
-                        }
+    let radius = ((dilation_ratio * img_diag).round() as usize).max(1);
+    let mut mask = rle.decode();
+    // Repeating a 3x3 erosion r times keeps a pixel exactly when the
+    // entire (2r+1)-square around it is foreground, including the zero
+    // exterior. No such square fits for a larger radius.
+    if radius <= (h.min(w) - 1) / 2 {
+        let side = radius * 2 + 1;
+        let inner = h - 2 * radius;
+        let mut across = vec![0usize; inner];
+        for x in 0..w {
+            let column = &mask[x * h..(x + 1) * h];
+            let mut zeros = column[..side - 1].iter().filter(|&&v| v == 0).count();
+            for (y, streak) in across.iter_mut().enumerate() {
+                zeros += usize::from(column[y + side - 1] == 0);
+                *streak = if zeros == 0 { *streak + 1 } else { 0 };
+                zeros -= usize::from(column[y] == 0);
+            }
+            if x >= side - 1 {
+                // This center column has already been read. Future windows
+                // use its vertical result through 'across', never its pixels.
+                let start = (x - radius) * h + radius;
+                for (pixel, &streak) in mask[start..start + inner].iter_mut().zip(&across) {
+                    if streak >= side {
+                        *pixel = 0;
                     }
                 }
-                next[xx * ph + yy] = v;
             }
         }
-        std::mem::swap(&mut cur, &mut next);
-        next.iter_mut().for_each(|p| *p = 0);
     }
-
-    let mut boundary = vec![0u8; h * w];
-    for xx in 0..w {
-        for yy in 0..h {
-            let m = mask[xx * h + yy];
-            let e = cur[(xx + 1) * ph + (yy + 1)];
-            boundary[xx * h + yy] = m.saturating_sub(e);
-        }
-    }
-    Rle::encode(&boundary, rle.h, rle.w)
+    Rle::encode(&mask, rle.h, rle.w)
 }
 
 #[cfg(test)]
@@ -1796,6 +1778,51 @@ mod tests {
         assert_eq!(bb[0], 2.0, "x start");
         assert_eq!(bb[2], 3.0, "spans columns 2..4");
         assert_eq!([bb[1], bb[3]], [0.0, 8.0], "y extent widens to the column");
+    }
+
+    #[test]
+    fn boundary_matches_repeated_zero_padded_erosion() {
+        let mut seed = 11u64;
+        for (h, w) in [(1, 1), (3, 2), (6, 7), (15, 23), (24, 16)] {
+            for holes in [0, 1, 7, 127, 255] {
+                let pixels: Vec<u8> = (0..h * w)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        u8::from((seed >> 56) as u8 >= holes)
+                    })
+                    .collect();
+                let input = Rle::encode(&pixels, h as u32, w as u32);
+                let diag = ((h * h + w * w) as f64).sqrt();
+                let mut eroded = pixels.clone();
+                for radius in 1..=9 {
+                    let mut next = vec![0; h * w];
+                    for x in 1..w - 1 {
+                        for y in 1..h - 1 {
+                            next[x * h + y] = u8::from((x - 1..=x + 1).all(|xx| {
+                                eroded[xx * h + y - 1..=xx * h + y + 1]
+                                    .iter()
+                                    .all(|&v| v == 1)
+                            }));
+                        }
+                    }
+                    eroded = next;
+                    let expected: Vec<u8> =
+                        pixels.iter().zip(&eroded).map(|(p, e)| p - e).collect();
+                    assert_eq!(
+                        rle_to_boundary(&input, f64::from(radius) / diag),
+                        Rle::encode(&expected, h as u32, w as u32)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_keeps_half_pixel_radius_rounding() {
+        // The default ratio gives 12.5 on these COCO image dimensions.
+        // A full mask leaves its 349-by-474 interior after 13 erosions.
+        let solid = Rle::new(375, 500, vec![0, 375 * 500]);
+        assert_eq!(rle_to_boundary(&solid, 0.02).area(), 375 * 500 - 349 * 474);
     }
 
     #[test]

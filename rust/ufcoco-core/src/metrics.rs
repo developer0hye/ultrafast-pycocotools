@@ -164,16 +164,22 @@ pub fn summarize(
     for (&k, &v) in gt_slot.iter().zip(npig_in) {
         npig[k as usize] += v;
     }
-    let mut counted = vec![false; k_n];
-    for d in 0..d_n {
-        if outcome[d * t_n..(d + 1) * t_n]
-            .iter()
-            .any(|&o| o != IGNORED)
-        {
-            counted[cat[d] as usize] = true;
+    let reported: Vec<usize> = if npig.iter().all(|&n| n > 0) {
+        (0..k_n).collect()
+    } else {
+        let mut counted = vec![false; k_n];
+        for d in 0..d_n {
+            let k = cat[d] as usize;
+            if !counted[k]
+                && outcome[d * t_n..(d + 1) * t_n]
+                    .iter()
+                    .any(|&o| o != IGNORED)
+            {
+                counted[k] = true;
+            }
         }
-    }
-    let reported: Vec<usize> = (0..k_n).filter(|&k| npig[k] > 0 || counted[k]).collect();
+        (0..k_n).filter(|&k| npig[k] > 0 || counted[k]).collect()
+    };
 
     let score_thr: Vec<f64> = match cut {
         Cut::All => vec![f64::NEG_INFINITY; t_n],
@@ -283,51 +289,67 @@ fn best_thresholds(
     // Gathered once in sorted order, so every pass below reads sequentially.
     let s_score: Vec<f64> = keyed.iter().map(|&(_, d)| score[d as usize]).collect();
     let s_cat: Vec<u32> = keyed.iter().map(|&(_, d)| cat[d as usize]).collect();
-    let mut s_out: Vec<u8> = Vec::with_capacity(outcome.len());
-    for &(_, d) in &keyed {
-        s_out.extend_from_slice(&outcome[d as usize * t_n..(d as usize + 1) * t_n]);
-    }
+    let s_out: Vec<u8> = if t_n == 1 {
+        keyed.iter().map(|&(_, d)| outcome[d as usize]).collect()
+    } else {
+        let mut rows = Vec::with_capacity(outcome.len());
+        for &(_, d) in &keyed {
+            rows.extend_from_slice(&outcome[d as usize * t_n..(d as usize + 1) * t_n]);
+        }
+        rows
+    };
     drop(keyed);
     let npig_total: i64 = npig.iter().sum();
     // Thresholds are independent; each computes only its own value. Small
     // inputs stay on the calling thread, as `outcomes()` does.
     let per_threshold = |t: usize| {
-        let (mut scores, mut cats, mut hits) = (Vec::new(), Vec::new(), Vec::new());
+        // Each distinct live score is one cut. Visit tied detections in stable
+        // order and keep the last live score's bits (including signed zero).
+        let (mut cuts, mut scores) = (Vec::new(), Vec::new());
+        let (mut cats, mut hits) = (Vec::new(), Vec::new());
+        let (mut count, mut tp) = (0usize, 0i64);
+        let (mut top, mut best) = (f64::NEG_INFINITY, f64::INFINITY);
+        let mut previous = None;
+        let mut finish = |score: f64, count: usize, tp: i64| {
+            if micro {
+                let f1 = ratios(tp, count as i64 - tp, npig_total - tp).2;
+                if f1 > top {
+                    top = f1;
+                    best = score;
+                }
+            } else {
+                scores.push(score);
+                cuts.push(count - 1);
+            }
+        };
         for (i, &s) in s_score.iter().enumerate() {
             let o = s_out[i * t_n + t];
-            if o != IGNORED && !s.is_nan() {
-                scores.push(s);
+            if o == IGNORED || s.is_nan() {
+                continue;
+            }
+            if let Some(last) = previous {
+                if s != last {
+                    finish(last, count, tp);
+                }
+            }
+            previous = Some(s);
+            count += 1;
+            if micro {
+                tp += i64::from(o == TRUE_POSITIVE);
+            } else {
                 cats.push(s_cat[i]);
                 hits.push(o == TRUE_POSITIVE);
             }
         }
-        if scores.is_empty() {
+        let Some(last) = previous else {
             return f64::INFINITY;
-        }
-        let cuts: Vec<usize> = (0..scores.len())
-            .filter(|&i| i + 1 == scores.len() || scores[i] != scores[i + 1])
-            .collect();
-        let pick = if micro {
-            let mut tp = 0i64;
-            let mut next = 0usize;
-            let (mut at, mut top) = (0usize, f64::NEG_INFINITY);
-            for (j, &c) in cuts.iter().enumerate() {
-                while next <= c {
-                    tp += i64::from(hits[next]);
-                    next += 1;
-                }
-                let fp = (c + 1) as i64 - tp;
-                let (_, _, f1) = ratios(tp, fp, npig_total - tp);
-                if f1 > top {
-                    top = f1;
-                    at = j;
-                }
-            }
-            at
-        } else {
-            best_macro_cut(&cats, &hits, &cuts, npig, exhaustive)
         };
-        scores[cuts[pick]]
+        finish(last, count, tp);
+        if micro {
+            best
+        } else {
+            scores[best_macro_cut(&cats, &hits, &cuts, npig, exhaustive)]
+        }
     };
     if sequential {
         (0..t_n).map(per_threshold).collect()
@@ -539,6 +561,26 @@ mod tests {
             false,
         );
         assert_eq!(first.score_thr, vec![0.9]);
+    }
+
+    #[test]
+    fn tied_zero_cut_retains_the_last_counted_scores_bits() {
+        // Both zeros are equal for sorting. The second threshold ignores the
+        // last detection, so its cutoff keeps the sign of the first zero.
+        for micro in [false, true] {
+            let cut = best_thresholds(
+                &[0, 0, 0, 0],
+                &[0.75, 0.0, -0.0, f64::NAN],
+                &[FP, FP, TP, TP, TP, IG, TP, TP],
+                2,
+                &[2],
+                micro,
+                false,
+                true,
+            );
+            assert_eq!(cut[0].to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(cut[1].to_bits(), 0.0_f64.to_bits());
+        }
     }
 
     #[test]

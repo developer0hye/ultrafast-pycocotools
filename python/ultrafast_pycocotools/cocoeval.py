@@ -588,7 +588,8 @@ class COCOeval:
                 t = np.where(iouThr == p.iouThrs)[0]
                 s = s[t]
             s = s[:, :, aind, mind]
-        mean_s = -1 if len(s[s > -1]) == 0 else np.mean(s[s > -1])
+        valid = s[s > -1]
+        mean_s = np.mean(valid) if valid.size else -1
         self.print_function(
             iStr.format(titleStr, typeStr, iouStr, areaRng, maxDets, mean_s)
         )

@@ -17,7 +17,7 @@
 //! NumPy's.
 
 use numpy::ndarray::{Array1, Array2};
-use numpy::{IntoPyArray, PyArrayDyn, PyArrayMethods};
+use numpy::{IntoPyArray, PyArrayDyn, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -208,6 +208,26 @@ impl<'py> Reader<'_, 'py> {
     ) -> PyResult<usize> {
         let start = side.cat.len();
         let n = read_i64(labels, self.convert, &mut side.cat)?;
+        // Common detector output already has the destination row layout.
+        // Other layouts and shapes retain the normal conversion and validation.
+        if let Ok(array) = boxes.cast::<numpy::PyArray2<f64>>() {
+            if array.shape() == [n, 4] && array.is_c_contiguous() && array.is_aligned() {
+                // Same GIL-held read as typed_f64 above.
+                let values = unsafe { array.as_slice()? };
+                if self.xyxy {
+                    side.boxes.extend(
+                        values
+                            .chunks_exact(4)
+                            .map(|b| [b[0], b[1], b[2] - b[0], b[3] - b[1]]),
+                    );
+                } else {
+                    side.boxes
+                        .extend(values.chunks_exact(4).map(|b| [b[0], b[1], b[2], b[3]]));
+                }
+                side.img.resize(side.img.len() + n, i as u32);
+                return Ok(n);
+            }
+        }
         self.flat.clear();
         let mut shape = read_f64(boxes, self.convert, &mut self.flat)?;
         if self.flat.is_empty() {
