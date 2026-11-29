@@ -78,12 +78,14 @@ This patches `sys.modules` for the whole Python process.
 
 ## Benchmarks
 
-In paired source builds for 0.1.17 and 0.1.16, median evaluation time fell in
-all 108 configurations on an i5-10400 and all 72 on an Apple M2. The comparison
-covers COCO and LVIS files, batch updates and best-F1 sweeps. Peak RSS for
-segmentation fell by up to 11.85 MB and 24.19 MB respectively. Small increases
-in other workloads reached 0.48 MB.
-[Per-task measurements and build details](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/paired-i5-m2-20261129.md)
+In paired release-mode source builds for 0.1.18 and 0.1.17, the 100-image
+LVIS example contained ground truth for 190 of 1,230 categories. With two
+CPU threads, the COCO-style LVIS box summary took 47.1 ms on Apple M2 and
+72.5 ms on Intel i5-10400, down from 85.6 ms and 153.6 ms. Peak process
+memory fell from about 300 MB to 96–98 MB. Reading all the curves took
+67.4 ms and 127.6 ms respectively, including evaluation. Full COCO val2017
+segmentation time fell by 7.7% on M2 and 4.0% on Intel.
+[Paired measurements, workloads and limitations](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/sparse-lvis-mask-input.md)
 
 COCO val2017 (all 5,000 images) with cached YOLO26n, YOLO26n-seg and
 YOLO26n-pose detections: 733,070 boxes, 724,953 instance masks and 134,663

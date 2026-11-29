@@ -12,7 +12,7 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
-## Performance changes since 0.1.17
+## 0.1.18 compared with 0.1.17
 
 - [Sparse LVIS curves and COCO mask input](sparse-lvis-mask-input.md) measures both summary-only and full-curve consumers on Intel and Apple Silicon.
 
