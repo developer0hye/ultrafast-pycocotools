@@ -56,3 +56,38 @@ This follows GitHub's [Python testing guidance](https://docs.github.com/en/actio
 and [required status-check protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
 Tests guard the covered behavior; they cannot prove the absence of every bug.
 New fixes should add a regression case that fails before the fix.
+
+## Differential tests for numerical parity
+
+Every PR runs 128 polygons, 18 boundary masks and four small datasets for
+each of bbox, segm and keypoints per Python matrix entry, plus the JSON cases
+in `tests/data/parity_regressions/`. The fixed seed is 26101. Polygon cases
+alternate between independent triangles and variations on two real COCO
+edges. Each comparison uses the reference installed on that runner, including
+pycocotools 2.0.7 on Python 3.8. Boundary masks use a NumPy erosion with zero
+padding and the library's positive half-up radius rounding. The evaluation
+tests compare every precision, recall, score and summary value byte for byte
+on tied detections, crowd regions, one-sided images and multiple detection caps.
+
+[Extended numeric parity](../.github/workflows/numeric-parity.yml) runs daily
+at 18:43 UTC on x86-64 Linux and Apple Silicon. Each job runs 4,096 polygons,
+180 boundary masks and 80 datasets per evaluation task, plus the replay
+corpus. Scheduled runs use the GitHub run ID as the seed across platforms.
+PRs that change the parity suite also run the extended profile with seed 26101.
+
+On a generated mismatch the test writes the original input before reducing
+it, then records the reduced input with the same differing output field.
+The JSON also records the seed, case index, platform and package versions.
+Download the failure artifact and run the following commands from the checkout
+with the recorded reference version and architecture.
+
+```sh
+COCO_PARITY_REPLAY=/path/to/failure.json python -m pytest -q tests/test_numeric_parity.py -k test_replay_numeric_case
+COCO_PARITY_PROFILE=extended COCO_PARITY_SEED=26101 python -m pytest -q tests/test_numeric_parity.py
+```
+
+For a local run, set `COCO_PARITY_OUT` to keep failures in a chosen directory.
+Include the reduced JSON's `case` and provenance in
+`tests/data/parity_regressions/` with the fix. Both profiles replay every file
+in that directory. The ARM64 triangle in the corpus was generated independently
+and reproduced a polygon rounding difference in version 0.1.14.

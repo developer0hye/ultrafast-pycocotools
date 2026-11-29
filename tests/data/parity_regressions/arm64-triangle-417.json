@@ -1,0 +1,16 @@
+{
+  "source": "Independent triangle 417 at seed 26101, reduced on macOS ARM64 against pycocotools 2.0.11 and ultrafast-pycocotools 0.1.14.",
+  "case": {
+    "kind": "polygon",
+    "height": 52,
+    "width": 7,
+    "xy": [
+      0.0,
+      58.51,
+      44.18,
+      10.91,
+      0,
+      0
+    ]
+  }
+}

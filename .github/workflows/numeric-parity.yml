@@ -1,0 +1,63 @@
+name: Extended numeric parity
+
+on:
+  schedule:
+    - cron: '43 18 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Optional integer seed for replay
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/numeric-parity.yml'
+      - 'tests/parity_inputs.py'
+      - 'tests/test_numeric_parity.py'
+      - 'tests/test_eval_parity.py'
+      - 'tests/data/parity_regressions/**'
+
+permissions:
+  contents: read
+
+jobs:
+  extended:
+    name: Extended parity (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, python: '3.8', reference: '2.0.7', numpy: '1.24.4'}
+          - {os: ubuntu-latest, python: '3.12', reference: '2.0.11', numpy: '2.4.4'}
+          - {os: macos-latest, python: '3.12', reference: '2.0.11', numpy: '2.4.4'}
+    env:
+      COCO_PARITY_PROFILE: extended
+      COCO_PARITY_SEED: ${{ inputs.seed || (github.event_name == 'pull_request' && '26101') || github.run_id }}
+      COCO_PARITY_OUT: bench/out/numeric-parity
+      MATURIN_PEP517_ARGS: --locked
+      RAYON_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build the revision and install the platform reference
+        run: python -m pip install ".[test]" "pycocotools==${{ matrix.reference }}" "numpy==${{ matrix.numpy }}"
+      - name: Run generated and retained regression cases
+        run: |
+          echo "Numeric parity seed $COCO_PARITY_SEED"
+          python -c "import pycocotools.mask, ultrafast_pycocotools._ufcoco"
+          python -m pytest -q tests/test_numeric_parity.py
+      - name: Retain original and reduced inputs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: numeric-parity-${{ matrix.os }}-py${{ matrix.python }}-${{ github.run_id }}
+          path: bench/out/numeric-parity/*.json
+          if-no-files-found: ignore
+          retention-days: 14

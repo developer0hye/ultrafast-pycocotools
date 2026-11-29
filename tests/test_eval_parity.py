@@ -51,22 +51,25 @@ def run_ours(gt_path, dt_path, iou_type, tweak=None, **kwargs):
     return ev
 
 
+class ParityDifference(AssertionError):
+    def __init__(self, field, detail):
+        super().__init__(detail)
+        self.field = field
+
+
 def assert_bit_identical(ref_ev, our_ev, label: str) -> None:
-    for key in ("precision", "recall", "scores"):
-        a = np.ascontiguousarray(ref_ev.eval[key], dtype=np.float64)
-        b = np.ascontiguousarray(our_ev.eval[key], dtype=np.float64)
-        assert a.shape == b.shape, f"{label}: {key} shape {a.shape} vs {b.shape}"
+    for key in ("precision", "recall", "scores", "stats"):
+        ref = ref_ev.stats if key == "stats" else ref_ev.eval[key]
+        ours = our_ev.stats if key == "stats" else our_ev.eval[key]
+        a = np.ascontiguousarray(ref, dtype=np.float64)
+        b = np.ascontiguousarray(ours, dtype=np.float64)
+        if a.shape != b.shape:
+            raise ParityDifference(key, f"{label}: {key} shape {a.shape} vs {b.shape}")
         if a.tobytes() != b.tobytes():
-            diff = np.flatnonzero(a.ravel() != b.ravel())
-            first = diff[0]
-            raise AssertionError(
-                f"{label}: {key} differs at {len(diff)}/{a.size} positions; "
-                f"first at flat index {first}: {a.ravel()[first]!r} vs "
-                f"{b.ravel()[first]!r} (delta {a.ravel()[first] - b.ravel()[first]:.3e})"
-            )
-    a = np.asarray(ref_ev.stats, dtype=np.float64)
-    b = np.asarray(our_ev.stats, dtype=np.float64)
-    assert a.tobytes() == b.tobytes(), f"{label}: stats differ\n{a}\n{b}"
+            # Signed zeros and distinct NaN payloads can differ only in bits.
+            first = int(np.flatnonzero(a.view(np.uint64).ravel() != b.view(np.uint64).ravel())[0])
+            raise ParityDifference(key, f"{label}: {key} differs at flat index {first}: "
+                                        f"{a.ravel()[first]!r} vs {b.ravel()[first]!r}")
 
 
 @pytest.mark.parametrize("iou_type", ["bbox", "segm"])

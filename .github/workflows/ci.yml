@@ -70,6 +70,8 @@ jobs:
       - name: Fetch and verify official LVIS example
         run: python bench/fetch_lvis_fixture.py
       - name: Full API, metric parity and determinism suite
+        env:
+          COCO_PARITY_OUT: bench/out/numeric-parity
         run: python -m pytest -q --strict-markers --junitxml=test-results.xml
       - name: Compare every official COCO val2017 mask with pycocotools
         if: matrix.numpy == '2' && (runner.os == 'macOS' || (runner.os == 'Linux' && matrix.python == '3.12'))
@@ -108,6 +110,7 @@ jobs:
           name: reports-${{ matrix.os }}-py${{ matrix.python }}-numpy${{ matrix.numpy }}
           path: |
             test-results.xml
+            bench/out/numeric-parity/*.json
             bench/out/ci-*/*.log
             bench/out/ci-*/comparison.json
           if-no-files-found: ignore
