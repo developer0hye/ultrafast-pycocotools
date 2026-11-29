@@ -31,6 +31,7 @@
 use crate::group::{Grouping, Run, RunJoin};
 use crate::rle::{self, Rle};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
@@ -379,19 +380,22 @@ pub(crate) fn desc_key(score: f64) -> u64 {
 /// as it is, so that is checked first. Otherwise the sort runs on
 /// [`desc_key`]s, whose order is `cmp_desc_score`'s; a stable sort by keys
 /// that order the same gives the same permutation.
-fn sort_by_score(scores: &[f64], idx: &mut [u32], keys: &mut Vec<(u64, u32)>) {
+fn sort_by_score<'a>(
+    scores: &[f64],
+    idx: &'a [u32],
+    cap: usize,
+    keys: &mut Vec<(u64, u32)>,
+) -> Cow<'a, [u32]> {
     if idx
         .windows(2)
         .all(|w| cmp_desc_score(scores[w[0] as usize], scores[w[1] as usize]) != Ordering::Greater)
     {
-        return;
+        return Cow::Borrowed(&idx[..cap.min(idx.len())]);
     }
     keys.clear();
     keys.extend(idx.iter().map(|&i| (desc_key(scores[i as usize]), i)));
     keys.sort_by_key(|&(key, _)| key);
-    for (slot, &(_, i)) in idx.iter_mut().zip(keys.iter()) {
-        *slot = i;
-    }
+    Cow::Owned(keys.iter().take(cap).map(|&(_, i)| i).collect())
 }
 
 /// Geometry is only read for the largest per-image evaluation limit. Keep
@@ -485,15 +489,13 @@ struct CatImage<'a> {
     img_slot: u32,
     gt_idx: &'a [u32],
     /// Score-sorted, truncated to `max_dets.last()`.
-    dt_idx: Vec<u32>,
+    dt_idx: Cow<'a, [u32]>,
     /// Row-major `D x G`; empty when either side is empty, which is the `[]`
     /// pycocotools' `computeIoU` returns.
     ious: Vec<f64>,
     /// Per detection, the largest IoU over all ground truths, or NaN if any is
     /// NaN; empty with `ious`. See `evaluate_img_into`.
     best_iou: Vec<f64>,
-    /// Scratch for [`sort_by_score`].
-    keys: Vec<(u64, u32)>,
 }
 
 impl CatImage<'_> {
@@ -501,10 +503,9 @@ impl CatImage<'_> {
         CatImage {
             img_slot: 0,
             gt_idx: &[],
-            dt_idx: Vec::new(),
+            dt_idx: Cow::Borrowed(&[]),
             ious: Vec::new(),
             best_iou: Vec::new(),
-            keys: Vec::new(),
         }
     }
 }
@@ -513,7 +514,6 @@ impl CatImage<'_> {
 /// accumulation needs.
 #[derive(Default)]
 struct ImgMatch {
-    dt_scores: Vec<f64>,
     /// `T * D`, ground-truth slot or -1. Kept only for the APIs that report
     /// matches (`evalImgs`, `per_instance`); otherwise the matcher uses scratch.
     dt_match: Vec<i32>,
@@ -616,9 +616,9 @@ impl Evaluator {
         joins
             .par_iter()
             .with_min_len(PAR_MIN_IMAGES)
-            .map(|&(img_slot, gr, dr)| {
+            .map_init(Vec::new, |keys, &(img_slot, gr, dr)| {
                 let mut cell = CatImage::empty();
-                self.fill_cell(img_slot, gr, dr, max_det, &mut cell);
+                self.fill_cell(img_slot, gr, dr, max_det, &mut cell, keys);
                 cell
             })
             .collect()
@@ -634,19 +634,14 @@ impl Evaluator {
         dr: Option<Run>,
         max_det: usize,
         cell: &mut CatImage<'a>,
+        keys: &mut Vec<(u64, u32)>,
     ) {
         cell.img_slot = img_slot;
         cell.gt_idx = gr
             .map(|r: Run| self.gt_groups.indices(&r))
             .unwrap_or_default();
-        cell.dt_idx.clear();
-        if let Some(r) = dr {
-            cell.dt_idx.extend_from_slice(self.dt_groups.indices(&r));
-        }
-        sort_by_score(&self.dt.scores, &mut cell.dt_idx, &mut cell.keys);
-        if cell.dt_idx.len() > max_det {
-            cell.dt_idx.truncate(max_det);
-        }
+        let detections = dr.map(|r| self.dt_groups.indices(&r)).unwrap_or_default();
+        cell.dt_idx = sort_by_score(&self.dt.scores, detections, max_det, keys);
         if let (Some(dv), Some(gv), false, false) = (
             self.dt.geom.bbox_slice(),
             self.gt.geom.bbox_slice(),
@@ -880,7 +875,6 @@ impl Evaluator {
         // Destructured so the matcher can hold several of these at once;
         // borrowing them one field at a time through `out` would not compile.
         let ImgMatch {
-            dt_scores,
             dt_match,
             outcome,
             gt_ignore,
@@ -910,10 +904,28 @@ impl Evaluator {
         gt_ignore.extend(gt_perm.iter().map(|&i| ignore[i as usize]));
 
         dt_match.clear();
+        outcome.clear();
+        if g_n == 0 {
+            // No candidate can match at any threshold. Preserve the diagnostic
+            // -1 slots when requested and repeat the ordinary unmatched outcome.
+            if keep_matches {
+                dt_match.resize(t_n * d_n, -1);
+            }
+            for &d in ci.dt_idx.iter() {
+                let d = d as usize;
+                let area = self.dt.areas[d];
+                let ignored = area < a_rng[0] || area > a_rng[1] || self.dt.lvis_mark[d];
+                outcome.resize(
+                    outcome.len() + t_n,
+                    if ignored { IGNORED } else { FALSE_POSITIVE },
+                );
+            }
+            return true;
+        }
         dt_match.resize(t_n * d_n, -1);
         let gt_matched = &mut scratch.gt_matched;
         gt_matched.clear();
-        gt_matched.resize(t_n * g_n, false);
+        gt_matched.resize(g_n, false);
 
         if !ci.ious.is_empty() {
             let thrs = &self.params.iou_thrs;
@@ -952,6 +964,7 @@ impl Evaluator {
             }
             let every = thrs.len() <= 1;
             for (tind, &thr) in thrs.iter().enumerate() {
+                gt_matched.fill(false);
                 for dind in 0..d_n {
                     // pycocotools clamps the floor so a threshold of exactly
                     // 1.0 can still match a pair whose IoU rounds just below.
@@ -972,9 +985,7 @@ impl Evaluator {
                         let gsrc = gt_perm[gind] as usize;
                         // Already claimed by a higher-scoring detection, and
                         // not a crowd region (which may absorb many).
-                        if gt_matched[tind * g_n + gind]
-                            && !self.gt.iscrowd[ci.gt_idx[gsrc] as usize]
-                        {
+                        if gt_matched[gind] && !self.gt.iscrowd[ci.gt_idx[gsrc] as usize] {
                             continue;
                         }
                         // Ground truths are ignore-sorted, so once we hold a
@@ -993,14 +1004,13 @@ impl Evaluator {
                         continue;
                     }
                     dt_match[tind * d_n + dind] = m;
-                    gt_matched[tind * g_n + m as usize] = true;
+                    gt_matched[m as usize] = true;
                 }
             }
         }
 
         // Unmatched detections outside the area range (or LVIS-marked) are
         // ignored rather than counted as false positives.
-        outcome.clear();
         outcome.resize(d_n * t_n, IGNORED);
         for dind in 0..d_n {
             let src = ci.dt_idx[dind] as usize;
@@ -1023,8 +1033,6 @@ impl Evaluator {
             }
         }
 
-        dt_scores.clear();
-        dt_scores.extend(ci.dt_idx.iter().map(|&i| self.dt.scores[i as usize]));
         true
     }
 
@@ -1040,7 +1048,6 @@ impl Evaluator {
         let (a_n, m_n) = (p.area_rng.len(), p.max_dets.len());
         let i_n = p.img_ids.len();
 
-        let max_det_all = p.max_dets.last().copied().unwrap_or(0);
         // Workers publish one category at a time into the final C-order arrays.
         // Keeping every CatOut until a final transpose duplicates all output tensors.
         let output = std::sync::Mutex::new(EvalResult {
@@ -1052,6 +1059,12 @@ impl Evaluator {
         let per_cat: Vec<Vec<Option<ImgEval>>> = (0..k_n)
             .into_par_iter()
             .map(|k| {
+                // With no ground truth, every area has npig == 0 and all
+                // outputs retain their initial -1. Diagnostics can still
+                // expose real detections in such a category.
+                if !collect_eval_imgs && self.gt_groups.group(k).is_empty() {
+                    return Vec::new();
+                }
                 let t = Instant::now();
                 let work = self.prepare_category(k);
                 Timings::add(&self.timings.iou_ns, t);
@@ -1099,7 +1112,7 @@ impl Evaluator {
                     Timings::add(&self.timings.match_ns, t);
                     let t = Instant::now();
                     if !order_ready {
-                        Self::build_order(&matches, max_det_all, &mut order);
+                        self.build_order(&work, &mut order);
                         order_ready = true;
                     }
                     let npig: usize = matches
@@ -1200,7 +1213,11 @@ impl Evaluator {
                 max_det,
                 dt_ids,
                 gt_ids,
-                dt_scores: mm.dt_scores.clone(),
+                dt_scores: ci
+                    .dt_idx
+                    .iter()
+                    .map(|&d| self.dt.scores[d as usize])
+                    .collect(),
                 gt_ignore: mm.gt_ignore.clone(),
                 dt_matches,
                 gt_matches,
@@ -1220,19 +1237,13 @@ impl Evaluator {
     /// filtering a stably-sorted list leaves it stably sorted, so this runs
     /// once per category rather than once per (area, maxDets).
     ///
-    /// The score travels with each entry rather than being fetched through
-    /// `matches[i].dt_scores[d]` inside the comparator. Same permutation — same
-    /// values, same comparator, same stable sort — but the comparator reads one
-    /// f64 that is already in the cache line it is sorting, instead of chasing
-    /// two pointers per comparison into per-image vectors scattered across the
-    /// heap. It also makes `scores_sorted` unnecessary: the score is already
-    /// there, in the right order.
-    fn build_order(matches: &[Option<ImgMatch>], max_det: usize, order: &mut Vec<(f64, u32, u32)>) {
+    /// The per-image indices already have the largest cap and score order.
+    /// Read each score once from its source when constructing the global order.
+    fn build_order(&self, work: &[CatImage<'_>], order: &mut Vec<(f64, u32, u32)>) {
         order.clear();
-        for (i, mm) in matches.iter().enumerate() {
-            let Some(mm) = mm else { continue };
-            for d in 0..mm.dt_scores.len().min(max_det) {
-                order.push((mm.dt_scores[d], i as u32, d as u32));
+        for (i, cell) in work.iter().enumerate() {
+            for (rank, &d) in cell.dt_idx.iter().enumerate() {
+                order.push((self.dt.scores[d as usize], i as u32, rank as u32));
             }
         }
         order.sort_by(|x, y| cmp_desc_score(x.0, y.0));
@@ -1566,6 +1577,7 @@ impl Evaluator {
         );
         let unit = |(k, range, cat_slot, img_id, score, outcome): Unit<'_>| {
             let mut cell = CatImage::empty();
+            let mut keys = Vec::new();
             let mut mm = ImgMatch::default();
             let mut scratch = MatchScratch::default();
             let (mut at, mut npig) = (0usize, 0u64);
@@ -1592,11 +1604,13 @@ impl Evaluator {
                             .count() as u64;
                     }
                     (None, Some(r)) => {
-                        let order = &mut cell.dt_idx;
-                        order.clear();
-                        order.extend_from_slice(self.dt_groups.indices(&r));
-                        sort_by_score(&self.dt.scores, order, &mut cell.keys);
-                        let d_n = order.len().min(cap);
+                        let order = sort_by_score(
+                            &self.dt.scores,
+                            self.dt_groups.indices(&r),
+                            cap,
+                            &mut keys,
+                        );
+                        let d_n = order.len();
                         for (j, &src) in order[..d_n].iter().enumerate() {
                             let src = src as usize;
                             let a = self.dt.areas[src];
@@ -1613,7 +1627,7 @@ impl Evaluator {
                         at += d_n;
                     }
                     _ => {
-                        self.fill_cell(img_slot, gr, dr, max_det_all, &mut cell);
+                        self.fill_cell(img_slot, gr, dr, max_det_all, &mut cell, &mut keys);
                         if !self.evaluate_img_into(&cell, a_idx, &mut mm, &mut scratch, false) {
                             continue;
                         }
@@ -1621,7 +1635,9 @@ impl Evaluator {
                         let d_n = cell.dt_idx.len().min(max_det);
                         cat_slot[at..at + d_n].fill(k as u32);
                         img_id[at..at + d_n].fill(id);
-                        score[at..at + d_n].copy_from_slice(&mm.dt_scores[..d_n]);
+                        for (dest, &d) in score[at..at + d_n].iter_mut().zip(cell.dt_idx.iter()) {
+                            *dest = self.dt.scores[d as usize];
+                        }
                         outcome[at * t_n..(at + d_n) * t_n]
                             .copy_from_slice(&mm.outcome[..d_n * t_n]);
                         at += d_n;
@@ -2659,15 +2675,21 @@ mod tests {
         let mut keys = Vec::new();
         for start in 0..scores.len() {
             // Rotations, and the already-sorted fast path.
-            let mut idx: Vec<u32> = (0..scores.len() as u32)
+            let idx: Vec<u32> = (0..scores.len() as u32)
                 .map(|i| (i + start as u32) % 10)
                 .collect();
             let mut expected = idx.clone();
             expected.sort_by(|&a, &b| cmp_desc_score(scores[a as usize], scores[b as usize]));
-            sort_by_score(&scores, &mut idx, &mut keys);
-            assert_eq!(idx, expected);
-            sort_by_score(&scores, &mut idx, &mut keys);
-            assert_eq!(idx, expected);
+            for cap in 0..=scores.len() {
+                assert_eq!(
+                    &*sort_by_score(&scores, &idx, cap, &mut keys),
+                    &expected[..cap]
+                );
+                assert_eq!(
+                    &*sort_by_score(&scores, &expected, cap, &mut keys),
+                    &expected[..cap]
+                );
+            }
         }
     }
 

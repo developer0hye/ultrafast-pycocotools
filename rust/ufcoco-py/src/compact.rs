@@ -932,13 +932,19 @@ impl CompactBbox {
                 None => MaskRef::Ready(super::raw_to_rle(&self.box_geometry(index), h, w, scratch)),
             })
         };
-        let parallel: Result<Vec<MaskRef>, String> = (0..rows.len())
-            .into_par_iter()
-            .map_init(rle::PolyScratch::default, |scratch, selected| {
-                mask(selected, scratch)
-            })
-            .collect();
-        parallel
+        // Write each selected row directly into its final slot. Collecting
+        // Result<Vec<_>> in parallel first retains worker-local vectors.
+        let mut masks = Vec::with_capacity(rows.len());
+        masks.resize_with(rows.len(), || MaskRef::Ready(Default::default()));
+        let parsed = masks.par_iter_mut().enumerate().try_for_each_init(
+            rle::PolyScratch::default,
+            |scratch, (selected, dest)| {
+                *dest = mask(selected, scratch)?;
+                Ok::<(), String>(())
+            },
+        );
+        parsed
+            .map(|()| masks)
             .or_else(|_| -> Result<Vec<MaskRef>, String> {
                 // Report the first failing row in file order, as the sequential path does.
                 let mut scratch = rle::PolyScratch::default();
@@ -1541,7 +1547,13 @@ impl CompactBbox {
     }
     fn valid_images(&self, images: Vec<i64>) -> bool {
         let allowed: HashSet<i64> = images.into_iter().collect();
-        (0..self.rows.len()).all(|index| allowed.contains(&self.ids(index).0))
+        let mut previous = None;
+        (0..self.rows.len()).all(|index| {
+            let image = self.ids(index).0;
+            let valid = previous == Some(image) || allowed.contains(&image);
+            previous = Some(image);
+            valid
+        })
     }
     #[getter]
     fn from_array(&self) -> bool {

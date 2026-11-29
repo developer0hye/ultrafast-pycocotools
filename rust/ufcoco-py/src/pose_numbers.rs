@@ -15,6 +15,29 @@ pub(crate) fn decode(raw: &[u8], destination: &mut [f64], joints: usize) -> bool
         return false;
     };
     let bytes = inner.as_bytes();
+    if destination.is_empty() && !bytes.is_empty() {
+        // The enclosing JSON is already valid. A flat list containing only
+        // plain decimal numbers cannot overflow f64 if each token is short.
+        // A comma per complete 128-byte block bounds each token to 255 bytes.
+        // Other forms use the normal decoder, including exponent overflows.
+        let mut commas = 0;
+        let mut plain = true;
+        for block in bytes.chunks(128) {
+            let mut separators = 0;
+            for &b in block {
+                separators += usize::from(b == b',');
+                plain &= matches!(
+                    b,
+                    b'0'..=b'9' | b'.' | b'-' | b',' | b' ' | b'\t' | b'\r' | b'\n'
+                );
+            }
+            plain &= block.len() < 128 || separators > 0;
+            commas += separators;
+        }
+        if plain && commas + 1 == joints * 3 {
+            return true;
+        }
+    }
     let mut component = 0;
     let mut start = 0;
     // Split on commas with a local byte scan rather than `str::split(',')`,
@@ -68,6 +91,11 @@ pub(crate) fn decode(raw: &[u8], destination: &mut [f64], joints: usize) -> bool
 /// with the same values as the serde `Coordinate` visitor. `None` means
 /// "not a plain polygon list" and leaves the decision to serde.
 pub(crate) fn decode_polygons(raw: &[u8]) -> Option<(Vec<f64>, Vec<u32>)> {
+    // Compressed mask objects frequently contain long ASCII counts strings.
+    // They go to the RLE parser without a polygon UTF-8 scan.
+    if raw.first() == Some(&b'{') {
+        return None;
+    }
     const WHITESPACE: [char; 4] = [' ', '\n', '\r', '\t'];
     let text = std::str::from_utf8(raw).ok()?.trim_matches(WHITESPACE);
     let mut rest = text
