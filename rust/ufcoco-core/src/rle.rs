@@ -1098,7 +1098,8 @@ pub fn rle_fr_uncompressed(counts: &[u32], h: u32, w: u32) -> Rle {
 /// faster-coco-eval, and it is an *extension* — pycocotools has no equivalent.
 /// The erosion uses a 3x3 structuring element applied `dilation` times on a
 /// 1-pixel zero-padded canvas, so mask pixels touching the image border count
-/// as boundary.
+/// as boundary. Preserve the released half-up rounding for positive radii.
+/// In particular a 375x500 mask at 0.02 uses 13 iterations.
 pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
     let (h, w) = (rle.h as usize, rle.w as usize);
     if h == 0 || w == 0 {
@@ -1814,6 +1815,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn boundary_keeps_half_pixel_radius_rounding() {
+        // The default ratio gives 12.5 on these COCO image dimensions.
+        // A full mask leaves its 349-by-474 interior after 13 erosions.
+        let solid = Rle::new(375, 500, vec![0, 375 * 500]);
+        assert_eq!(rle_to_boundary(&solid, 0.02).area(), 375 * 500 - 349 * 474);
     }
 
     #[test]
