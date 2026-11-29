@@ -239,6 +239,7 @@ def run(impl: str, gt_path: str, dt_path: str, iou_type: str, file_inputs: bool 
         },
         "file_inputs": file_inputs,
         "lvis_protocol": lvis_protocol,
+        "frequency_stats": getattr(ev, "_lvis_frequency_stats", {}),
         "diagnostic_only": arrays_out is not None,
         "iou_type": iou_type,
         "timings": timings,

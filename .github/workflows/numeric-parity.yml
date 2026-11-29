@@ -15,6 +15,11 @@ on:
       - 'tests/parity_inputs.py'
       - 'tests/test_numeric_parity.py'
       - 'tests/test_lvis_summary.py'
+      - 'rust/ufcoco-core/src/eval.rs'
+      - 'rust/ufcoco-py/src/compact.rs'
+      - 'rust/ufcoco-py/src/summary.rs'
+      - 'python/ultrafast_pycocotools/_lvis.py'
+      - 'python/ultrafast_pycocotools/cocoeval.py'
       - 'tests/test_eval_parity.py'
       - 'tests/data/parity_regressions/**'
 

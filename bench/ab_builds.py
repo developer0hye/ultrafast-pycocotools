@@ -62,6 +62,7 @@ for r in range(args.rounds):
                 rows.append(dict(task=task, threads=threads, build=build, round=r, wall=res['wall_total'],
                                  cpu=res['cpu_total'], rss=res['peak_rss_mb'], digests=res['digests'], stats=res['stats'],
                                  full_wall=res['full_wall'], full_cpu=res['full_cpu'], full_rss=res['full_rss_mb'],
+                                 frequency_stats=res['frequency_stats'],
                                  host_cpu=psutil.cpu_percent()))
 (OUT / 'rows.json').write_text(json.dumps(rows, indent=1))
 print('| Task | Threads | Wall s (main → branch) | CPU s | Peak RSS MB |\n| --- | ---: | ---: | ---: | ---: |')
@@ -69,7 +70,7 @@ for task in args.tasks:
     for threads in reversed(args.threads):
         m = {b: [x for x in rows if x['task'] == task and x['threads'] == threads and x['build'] == b] for b in ('base', 'new')}
         med = lambda b, k: statistics.median(x[k] for x in m[b])
-        same = len({json.dumps([x['digests'], x['stats']], sort_keys=True) for x in m['base'] + m['new']}) == 1
+        same = len({json.dumps([x['digests'], x['stats'], x['frequency_stats']], sort_keys=True) for x in m['base'] + m['new']}) == 1
         if not same:
             raise ValueError(f'{task} at {threads} threads produced different outputs; see {OUT}')
         print(f"| {task} | {threads} | {med('base','wall'):.3f} → {med('new','wall'):.3f} ({100*(med('new','wall')/med('base','wall')-1):+.1f}%) "
