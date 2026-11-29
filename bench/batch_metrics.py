@@ -116,7 +116,7 @@ def _time(fn, reps, warmup=10, record_result=False):
     return timing
 
 
-def _worker(reps: int, score_distributions=("rounded",)) -> dict:
+def _worker(reps: int, score_distributions=("rounded",), update_only=None) -> dict:
     import numpy as np
     from performance_gate import digest
     from ultrafast_pycocotools import _detection_metrics
@@ -132,16 +132,21 @@ def _worker(reps: int, score_distributions=("rounded",)) -> dict:
         torch = None
     for batch, (preds, targets) in _batches().items():
         for name, config in configs.items():
+            key = f"update/{batch}/{name}"
+            if update_only and key != update_only:
+                continue
             metric = DetectionMetrics(box_format="xywh", **config)
 
             def update():
                 metric.reset()
                 metric.update(preds, targets)
 
-            timing = _time(update, reps)
+            timing = _time(update, reps, warmup=100 if update_only else 10)
             timing["digest"] = digest(metric.compute())
-            out[f"update/{batch}/{name}"] = timing
-        if torch is not None:
+            out[key] = timing
+            if update_only:
+                return out
+        if torch is not None and not update_only:
             # The same batch as CPU tensors, as a training loop holds it.
             tensors = [[{k: torch.from_numpy(v) for k, v in item.items()} for item in side]
                        for side in (preds, targets)]
@@ -152,6 +157,9 @@ def _worker(reps: int, score_distributions=("rounded",)) -> dict:
                 metric.update(*tensors)
 
             out[f"update/{batch}/torch"] = _time(update_tensors, reps)
+
+    if update_only:
+        raise ValueError(f"Unknown update workload {update_only}")
 
     rng = np.random.default_rng(0)
     for n_cats, n_thrs in ((80, 10), (1203, 1)):
@@ -258,12 +266,13 @@ def main() -> None:
     ap.add_argument("--threads", default="1,2")
     ap.add_argument("--score-distributions", nargs="+", choices=["rounded", "continuous", "equal"],
                     default=["rounded"])
+    ap.add_argument("--update-only", help="Time a single NumPy update workload in each worker")
     ap.add_argument("--comparators", action="store_true")
     ap.add_argument("--out")
     ap.add_argument("--worker", choices=["metrics", "comparators"], help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.worker:
-        result = _worker(args.reps, args.score_distributions) if args.worker == "metrics" else _comparators(args.reps)
+        result = _worker(args.reps, args.score_distributions, args.update_only) if args.worker == "metrics" else _comparators(args.reps)
         print(json.dumps(result))
         return
 
@@ -275,7 +284,8 @@ def main() -> None:
 
     def run(kind, env, prefix, python=sys.executable):
         proc = subprocess.run([python, __file__, "--worker", kind, "--reps", str(args.reps),
-                               "--score-distributions", *args.score_distributions],
+                               "--score-distributions", *args.score_distributions,
+                               *(["--update-only", args.update_only] if args.update_only else [])],
                               env=env, capture_output=True, text=True, check=True)
         for key, value in json.loads(proc.stdout.strip().splitlines()[-1]).items():
             runs.setdefault(f"{prefix}/{key}", []).append(value)

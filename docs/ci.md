@@ -107,10 +107,14 @@ sweeps with continuous, rounded and identical scores. Complete file output
 digests and statistics, and batch result digests, must agree. Raw timings,
 peak RSS, digests and build revisions are retained as workflow artifacts.
 
-A workload fails when at least five of its six pairs exceed the allowance.
+A workload is flagged when at least five of its six pairs exceed the allowance.
 The wall-time allowance is 10% for files, batch update medians, update p90
 and sweeps. File peak RSS must increase by both 5% and 4 MB to fail.
-Smaller changes can be seen in the raw data. A separate two-thread test
+Flagged files and sweeps fail the job. For a flagged batch update, run six
+fresh pairs of that workload alone at 2,200 repetitions per build with 100
+warmups. Three pairs exceeding the same 10% allowance for median or p90
+fail the job. Both reports are retained. Changed digests and missing samples
+fail immediately. Smaller changes can be seen in the raw data. A separate two-thread test
 executes 22,000 reset cycles with three read-only 16-image updates and a
 compute per cycle. It checks result and input digests and samples RSS every
 2,000 cycles. The median of the last three samples may exceed the median

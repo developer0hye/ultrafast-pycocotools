@@ -67,6 +67,31 @@ def test_gate_checks_all_reported_workloads(tmp_path):
     for label in ("segm/2t/wall", "segm/2t/rss", "update/detector/64img/10_iou/2t/p90_ms",
                   "sweep/750000det/80cat/10iou/micro/equal/2t: batch output changed"):
         assert any(label in failure for failure in failures)
+    def confirm(task, count):
+        assert (task, count) == ("update/detector/64img/10_iou", 2)
+        return runs[f"base/{count}t/{task}"], runs[f"base/{count}t/{task}"]
+
+    remaining = check(tmp_path, [2], confirm)
+    assert len(remaining) == 3
+    assert not any("p90_ms" in failure for failure in remaining)
+    assert any("output changed" in failure for failure in remaining)
+
+    def changed_result(task, count):
+        stable, _ = confirm(task, count)
+        return stable, [dict(row, digest="different") for row in stable]
+
+    assert any("confirmation output changed" in failure for failure in check(tmp_path, [2], changed_result))
     write("files/rows.json", rows[:-1])
     with pytest.raises(ValueError, match="incomplete file timing rounds"):
         check(tmp_path, [2])
+
+
+def test_confirmation_counts_repeated_tail_latency():
+    from performance_gate import batch_failures
+    base = [dict(wall_ms=1, p90_ms=2) for _ in range(6)]
+    new = [dict(wall_ms=1, p90_ms=3) for _ in range(3)] + base[3:]
+    fields = ("wall_ms", "p90_ms")
+    assert not batch_failures("update", 1, base, base, fields, 3)
+    assert batch_failures("update", 1, base, new, fields, 3)
+    with pytest.raises(ValueError):
+        batch_failures("update", 1, base, new[:-1], fields, 3)

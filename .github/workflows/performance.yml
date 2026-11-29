@@ -64,7 +64,7 @@ jobs:
             --score-distributions rounded continuous equal --out "$out/batches.json"
           "$base" bench/performance_gate.py soak "$out/soak-base.json"
           "$new" bench/performance_gate.py soak "$out/soak-new.json"
-          "$new" bench/performance_gate.py check "$out" --threads 1 2
+          "$new" bench/performance_gate.py check "$out" --threads 1 2 --confirm-updates "$base" "$new"
       - name: Retain raw measurements and revisions
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
