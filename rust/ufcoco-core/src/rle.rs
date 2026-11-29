@@ -48,16 +48,17 @@ fn c_i32(x: f64) -> i32 {
     }
 }
 
-/// Match the multiply-add contraction in the macOS and Linux arm64
-/// pycocotools wheels. The x86-64 wheels round the product separately.
+/// Match pycocotools 2.0.11 on macOS and Linux ARM64. The x86-64 wheels
+/// and the pycocotools 2.0.7 builds for Python 3.8 round separately.
 #[inline]
 fn polygon_mul_add(a: f64, b: f64, c: f64) -> f64 {
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    {
+    if cfg!(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        not(legacy_polygon_rounding)
+    )) {
         a.mul_add(b, c)
-    }
-    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
-    {
+    } else {
         a * b + c
     }
 }

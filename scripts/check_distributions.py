@@ -72,7 +72,7 @@ def main():
         metadata = BytesParser().parsebytes(archive.extractfile(metadata_path).read())
         if metadata['Version'] != version or metadata['Name'] != 'ultrafast-pycocotools':
             raise SystemExit('Inconsistent source archive metadata')
-        for suffix in ['/Cargo.lock', '/pyproject.toml', '/rust/ufcoco-core/src/lib.rs',
+        for suffix in ['/Cargo.lock', '/pyproject.toml', '/rust/ufcoco-core/build.rs', '/rust/ufcoco-core/src/lib.rs',
                        '/rust/ufcoco-py/src/lib.rs', '/python/ultrafast_pycocotools/integrations/rfdetr.py']:
             if not any(p.endswith(suffix) for p in paths):
                 raise SystemExit(f'Source archive is missing {suffix}')
