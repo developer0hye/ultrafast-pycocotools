@@ -252,6 +252,25 @@ def test_default_result_loading_preserves_bbox_and_segmentation_metrics(syntheti
     assert_bit_identical(ref, ev, f"default result loading/{iou_type}")
 
 
+def test_detection_only_category_keeps_diagnostics(tmp_path):
+    gt = {"images": [{"id": 1}], "categories": [{"id": 1}, {"id": 2}],
+          "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "area": 9,
+                           "bbox": [0, 0, 3, 3], "iscrowd": 0}], "info": {}}
+    dt = [{"image_id": 1, "category_id": 2, "score": score, "bbox": [0, 0, 3, 3]}
+          for score in (0.4, 0.9, 0.9)]
+    gt_path, dt_path = tmp_path / "gt.json", tmp_path / "dt.json"
+    gt_path.write_text(json.dumps(gt))
+    dt_path.write_text(json.dumps(dt))
+    reference = run_reference(gt_path, dt_path, "bbox")
+    for store in (False, True):
+        actual = run_ours(gt_path, dt_path, "bbox", store_eval_imgs=store)
+        assert_bit_identical(reference, actual, "one-sided categories")
+        if store:
+            for a, b in zip(reference.evalImgs, actual.evalImgs):
+                for field in ("dtIds", "dtScores", "dtIgnore", "dtMatches", "gtIgnore"):
+                    np.testing.assert_array_equal(a[field], b[field])
+
+
 def test_eval_imgs_shape_matches_reference(synthetic):
     """``evalImgs`` is opt-in, but when asked for it must match upstream."""
     gt_path, dt_path = synthetic

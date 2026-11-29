@@ -115,6 +115,26 @@ fn unused_plain_decimals_are_bounded_and_still_type_checked() {
     }
 }
 
+#[test]
+fn discarded_pose_blocks_still_check_arity_types_and_overflow() {
+    let start = vec!["12.345"; 50].join(", ");
+    for (last, valid) in [
+        ("0.1", true),
+        ("-3.5E-4", true),
+        ("false", true),
+        ("1e400", false),
+        ("null", false),
+        ("[1,2]", false),
+        ("1,2", false),
+        ("\"1,2\"", false),
+    ] {
+        let raw = format!("[{start}, {last}]");
+        assert_eq!(pose_numbers::decode(raw.as_bytes(), &mut [], 17), valid);
+    }
+    let huge = format!("[{start}, {}]", "9".repeat(309));
+    assert!(!pose_numbers::decode(huge.as_bytes(), &mut [], 17));
+}
+
 fn serde_polygons(raw: &str) -> (Vec<f64>, Vec<u32>) {
     let rings: Vec<Vec<f64>> = serde_json::from_str(raw).unwrap();
     let mut coords = Vec::new();

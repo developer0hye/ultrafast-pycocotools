@@ -264,16 +264,18 @@ class DetectionMetrics:
 
     def _image_ids(self, given: list) -> list:
         """Ids for a batch's images: as given, or numbered; never one already added."""
-        if all(v is None for v in given):
+        n_given = len(given) - given.count(None)
+        if n_given == 0:
             start = self._next_id
-            while any(i in self._seen for i in range(start, start + len(given))):
+            ids = range(start, start + len(given))
+            while self._seen and not self._seen.isdisjoint(ids):
                 start += 1
-            image_ids = list(range(start, start + len(given)))
-            self._next_id = start + len(given)
-        elif any(v is None for v in given):
+                ids = range(start, start + len(given))
+            self._next_id = ids.stop
+            return list(ids)
+        if n_given != len(given):
             raise ValueError("give image_id for every image in a batch or for none")
-        else:
-            image_ids = given
+        image_ids = given
         if len(set(image_ids)) != len(image_ids):
             raise ValueError("image_id repeats within the batch")
         repeated = self._seen.intersection(image_ids)

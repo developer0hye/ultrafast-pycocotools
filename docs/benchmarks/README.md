@@ -12,6 +12,12 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
+## Next release
+
+- [Paired i5-10400 and Apple M2 results](paired-i5-m2-20261129.md) covers all eight file workloads, NumPy batches and best-F1 sweeps against 0.1.16.
+
+- [COCO and LVIS evaluation on Apple M2](../all-evaluation-tasks.md) compares the performance branch with 0.1.16 across eight evaluation configurations.
+
 ## Comparisons with other evaluators
 
 - [hotcoco 1.0.0 comparison (0.1.10)](../benchmark-hotcoco.md): Apple M2 and
@@ -36,6 +42,7 @@ results from different reports should not be combined into one comparison.
 
 - [Apple M2 desktop (0.1.6)](../benchmark-apple-m2.md)
 - [i5-10400 / RTX 3070 server (0.1.6)](../benchmark-rtx3070.md)
+- [Polygon rasterization scratch buffers](../raster-crossing-buffers.md)
 
 ## Per-release optimization notes (historical)
 
