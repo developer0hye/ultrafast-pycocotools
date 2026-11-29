@@ -34,11 +34,13 @@ jobs:
         include:
           # setup-python has no 3.8 or 3.9 builds for Ubuntu 26.04.
           - {os: ubuntu-22.04, python: '3.8', numpy: '1'}
+          - {os: ubuntu-24.04-arm, python: '3.8', numpy: '1'}
           - {os: ubuntu-24.04-arm, python: '3.12', numpy: '2'}
           - {os: ubuntu-22.04, python: '3.9', numpy: '1'}
           - {os: ubuntu-latest, python: '3.12', numpy: '1'}
           - {os: ubuntu-latest, python: '3.12', numpy: '2'}
           - {os: ubuntu-latest, python: '3.14', numpy: '2'}
+          - {os: macos-latest, python: '3.8', numpy: '1'}
           - {os: macos-latest, python: '3.15', numpy: '2'}
           - {os: windows-latest, python: '3.12', numpy: '2'}
     defaults:
@@ -50,7 +52,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.os == 'macos-latest' && matrix.python == '3.8' && '3.12' || matrix.python }}
+      - name: Provision CPython 3.8 on Apple Silicon
+        if: matrix.os == 'macos-latest' && matrix.python == '3.8'
+        run: |
+          python -m pip install uv==0.10.9
+          uv python install 3.8.20
+          uv venv --python 3.8.20 --seed "$RUNNER_TEMP/legacy-python"
+          echo "$RUNNER_TEMP/legacy-python/bin" >> "$GITHUB_PATH"
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Build and install native package with reference dependencies
@@ -63,7 +72,7 @@ jobs:
       - name: Full API, metric parity and determinism suite
         run: python -m pytest -q --strict-markers --junitxml=test-results.xml
       - name: Compare every official COCO val2017 mask with pycocotools
-        if: runner.os == 'macOS' || (runner.os == 'Linux' && matrix.python == '3.12' && matrix.numpy == '2')
+        if: matrix.numpy == '2' && (runner.os == 'macOS' || (runner.os == 'Linux' && matrix.python == '3.12'))
         run: |
           curl --fail --silent --show-error --location --retry 3 --max-time 180 \
             https://s3.amazonaws.com/images.cocodataset.org/annotations/annotations_trainval2017.zip \

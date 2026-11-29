@@ -42,6 +42,11 @@ also rebuilt and tested independently. The final verification checks all 40
 wheel tags, package versions, required Python/native files, source archive
 contents and strict PyPI metadata validity, then records SHA-256 checksums.
 
+ARM64 wheels for Python 3.8 match the polygon arithmetic of pycocotools
+2.0.7, the last release supporting that interpreter. ARM64 wheels for Python
+3.9 and later follow the multiply-add rounding in pycocotools 2.0.11. Library
+CI exercises both ARM64 Python 3.8 targets before the release workflow.
+
 For a build without upload:
 
 ```bash
