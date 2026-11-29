@@ -97,7 +97,7 @@ def _batches():
     }
 
 
-def _time(fn, reps, warmup=10):
+def _time(fn, reps, warmup=10, record_result=False):
     import numpy as np
 
     for _ in range(warmup):
@@ -105,15 +105,20 @@ def _time(fn, reps, warmup=10):
     wall, cpu = [], []
     for _ in range(reps):
         w, c = time.perf_counter(), time.process_time()
-        fn()
+        result = fn()
         wall.append(time.perf_counter() - w)
         cpu.append(time.process_time() - c)
-    return {"wall_ms": float(np.median(wall)) * 1e3, "cpu_ms": float(np.median(cpu)) * 1e3,
+    timing = {"wall_ms": float(np.median(wall)) * 1e3, "cpu_ms": float(np.median(cpu)) * 1e3,
             "p90_ms": float(np.percentile(wall, 90)) * 1e3}
+    if record_result:
+        from performance_gate import digest
+        timing["digest"] = digest(result)
+    return timing
 
 
-def _worker(reps: int) -> dict:
+def _worker(reps: int, score_distributions=("rounded",)) -> dict:
     import numpy as np
+    from performance_gate import digest
     from ultrafast_pycocotools import _detection_metrics
     from ultrafast_pycocotools.metrics import DetectionMetrics
 
@@ -133,7 +138,9 @@ def _worker(reps: int) -> dict:
                 metric.reset()
                 metric.update(preds, targets)
 
-            out[f"update/{batch}/{name}"] = _time(update, reps)
+            timing = _time(update, reps)
+            timing["digest"] = digest(metric.compute())
+            out[f"update/{batch}/{name}"] = timing
         if torch is not None:
             # The same batch as CPU tensors, as a training loop holds it.
             tensors = [[{k: torch.from_numpy(v) for k, v in item.items()} for item in side]
@@ -150,15 +157,23 @@ def _worker(reps: int) -> dict:
     for n_cats, n_thrs in ((80, 10), (1203, 1)):
         d = 750_000
         cats = rng.integers(0, n_cats, d)
-        score = np.round(rng.random(d), 3)
+        raw_score = rng.random(d)
         outcome = rng.choice([0, 1, 2], size=(d, n_thrs), p=[0.05, 0.35, 0.6]).astype(np.uint8)
         npig = np.bincount(cats, minlength=n_cats) // 2 + 1
-        for optimize in ("macro", "micro"):
-            out[f"sweep/{d}det/{n_cats}cat/{n_thrs}iou/{optimize}"] = _time(
-                lambda: _detection_metrics.summarize_outcomes(
-                    cats, score, outcome, npig, np.arange(n_cats), np.linspace(0.5, 0.95, n_thrs),
-                    score_thr="best_f1", optimize=optimize),
-                1, warmup=0)
+        for distribution in score_distributions:
+            if distribution == "rounded":
+                score = np.round(raw_score, 3)
+            elif distribution == "continuous":
+                score = raw_score
+            else:
+                score = np.full(d, 0.5)
+            suffix = "" if distribution == "rounded" else f"/{distribution}"
+            for optimize in ("macro", "micro"):
+                out[f"sweep/{d}det/{n_cats}cat/{n_thrs}iou/{optimize}{suffix}"] = _time(
+                    lambda: _detection_metrics.summarize_outcomes(
+                        cats, score, outcome, npig, np.arange(n_cats), np.linspace(0.5, 0.95, n_thrs),
+                        score_thr="best_f1", optimize=optimize),
+                    1, warmup=0, record_result=True)
     return out
 
 
@@ -241,13 +256,15 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--reps", type=int, default=300)
     ap.add_argument("--threads", default="1,2")
+    ap.add_argument("--score-distributions", nargs="+", choices=["rounded", "continuous", "equal"],
+                    default=["rounded"])
     ap.add_argument("--comparators", action="store_true")
     ap.add_argument("--out")
     ap.add_argument("--worker", choices=["metrics", "comparators"], help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.worker:
-        work = _worker if args.worker == "metrics" else _comparators
-        print(json.dumps(work(args.reps)))
+        result = _worker(args.reps, args.score_distributions) if args.worker == "metrics" else _comparators(args.reps)
+        print(json.dumps(result))
         return
 
     import numpy as np
@@ -257,7 +274,8 @@ def main() -> None:
     runs: dict = {}
 
     def run(kind, env, prefix, python=sys.executable):
-        proc = subprocess.run([python, __file__, "--worker", kind, "--reps", str(args.reps)],
+        proc = subprocess.run([python, __file__, "--worker", kind, "--reps", str(args.reps),
+                               "--score-distributions", *args.score_distributions],
                               env=env, capture_output=True, text=True, check=True)
         for key, value in json.loads(proc.stdout.strip().splitlines()[-1]).items():
             runs.setdefault(f"{prefix}/{key}", []).append(value)

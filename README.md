@@ -78,6 +78,13 @@ This patches `sys.modules` for the whole Python process.
 
 ## Benchmarks
 
+In paired source builds for 0.1.17 and 0.1.16, median evaluation time fell in
+all 84 configurations on an i5-10400 and all 56 on an Apple M2. The comparison
+covers COCO and LVIS files, batch updates and best-F1 sweeps. Peak RSS for
+segmentation fell by up to 11.7 MB and 24.7 MB respectively. Small increases
+in other workloads reached 0.32 MB.
+[Per-task measurements and build details](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/paired-i5-m2-20261129.md)
+
 COCO val2017 (all 5,000 images) with cached YOLO26n, YOLO26n-seg and
 YOLO26n-pose detections: 733,070 boxes, 724,953 instance masks and 134,663
 pose instances. Model inference is excluded; the timed region covers JSON
@@ -111,7 +118,6 @@ measured 2026-09-30.
   SAHI 0.12.7.
 
 Proposed integrations under review:
-[Ultralytics](https://github.com/ultralytics/ultralytics/pull/26101) ([validation](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/ultralytics-pr26101-validation.md)) ·
 [torchvision](https://github.com/pytorch/vision/pull/9666) ·
 [TorchMetrics](https://github.com/Lightning-AI/torchmetrics/pull/3500) ·
 [SAM 3](https://github.com/facebookresearch/sam3/pull/620) ·

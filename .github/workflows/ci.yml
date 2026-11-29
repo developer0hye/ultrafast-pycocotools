@@ -167,10 +167,13 @@ jobs:
       # SAHI 0.12.8, which ships the ultrafast backend from obss/sahi#1452.
       sahi-ref: 80ebdb699851facf87def03c0597e1aeb87a9a2d
 
+  performance:
+    uses: ./.github/workflows/performance.yml
+
   ci:
     name: CI
     if: always()
-    needs: [python, rust, msrv, upstream]
+    needs: [python, rust, msrv, upstream, performance]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -179,9 +182,11 @@ jobs:
           PYTHON_RESULT: ${{ needs.python.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           MSRV_RESULT: ${{ needs.msrv.result }}
+          PERFORMANCE_RESULT: ${{ needs.performance.result }}
           UPSTREAM_RESULT: ${{ needs.upstream.result }}
         run: |
           test "$PYTHON_RESULT" = success
           test "$RUST_RESULT" = success
           test "$MSRV_RESULT" = success
+          test "$PERFORMANCE_RESULT" = success
           test "$UPSTREAM_RESULT" = success

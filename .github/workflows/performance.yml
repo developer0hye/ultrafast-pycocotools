@@ -1,0 +1,74 @@
+name: Paired performance checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Paired performance (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      MATURIN_PEP517_ARGS: --locked
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Build both revisions with the same interpreter and compiler
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          base=${PR_BASE:-$(git describe --first-parent --tags --abbrev=0 --match 'v[0-9]*' HEAD^)}
+          git worktree add --detach "$RUNNER_TEMP/perf-base" "$base"
+          mkdir -p bench/out/performance
+          git rev-parse "$base^{commit}" HEAD > bench/out/performance/revisions.txt
+          rustc -Vv >> bench/out/performance/revisions.txt
+          python -VV >> bench/out/performance/revisions.txt
+          for arm in base new; do
+            venv="$RUNNER_TEMP/perf-$arm-env"
+            src="$GITHUB_WORKSPACE"
+            if [ "$arm" = base ]; then src="$RUNNER_TEMP/perf-base"; fi
+            python -m venv "$venv"
+            "$venv/bin/python" -m pip install numpy==2.4.4 psutil==7.2.2 maturin==1.15.0
+            "$venv/bin/python" -m pip install --no-deps --no-build-isolation "$src"
+          done
+      - name: Verify the real COCO and LVIS inputs
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/developer0hye/ultrafast-pycocotools/releases/download/v0.1.7/ultralytics-pr26101-evidence-20260909.tar.gz -o input.tgz
+          echo '8c9dd4d1cf3a0a6e1b4e83a49a7b799023756294a2108fc7389efffc5aafa33e  input.tgz' | shasum -a 256 -c -
+          tar -xzf input.tgz ultralytics-pr26101-evidence-20260909/inputs
+      - name: Compare evaluation, batch latency and repeated-use memory
+        run: |
+          base="$RUNNER_TEMP/perf-base-env/bin/python"
+          new="$RUNNER_TEMP/perf-new-env/bin/python"
+          out=bench/out/performance
+          "$new" bench/ab_builds.py --inputs "$RUNNER_TEMP/ultralytics-pr26101-evidence-20260909/inputs" \
+            --base "$base" --new "$new" --out "$out/files" --rounds 6 --threads 1 2 \
+            --tasks bbox segm keypoints boundary lvis-official-bbox lvis-official-segm lvis-coco-bbox lvis-coco-segm
+          "$new" bench/batch_metrics.py --arm "base=$base" --arm "new=$new" --rounds 6 --threads 1,2 --reps 220 \
+            --score-distributions rounded continuous equal --out "$out/batches.json"
+          "$base" bench/performance_gate.py soak "$out/soak-base.json"
+          "$new" bench/performance_gate.py soak "$out/soak-new.json"
+          "$new" bench/performance_gate.py check "$out" --threads 1 2
+      - name: Retain raw measurements and revisions
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: performance-${{ matrix.os }}
+          path: bench/out/performance
+          retention-days: 14
