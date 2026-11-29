@@ -880,14 +880,6 @@ impl Evaluator {
             gt_ignore,
             gt_perm,
         } = out;
-        let dt_match = if keep_matches {
-            dt_match
-        } else {
-            dt_match.clear();
-            dt_match.shrink_to_fit();
-            &mut scratch.dt_match
-        };
-
         // Ignore flags, then a stable partition that puts them last.
         let ignore = &mut scratch.ignore;
         ignore.clear();
@@ -904,25 +896,26 @@ impl Evaluator {
         gt_ignore.extend(gt_perm.iter().map(|&i| ignore[i as usize]));
 
         dt_match.clear();
+        if keep_matches {
+            dt_match.resize(t_n * d_n, -1);
+        }
+        // Every unclaimed detection keeps its area/LVIS outcome. A successful
+        // match overwrites exactly its own (detection, threshold) byte below.
+        // Only diagnostics need the threshold-major table of match indices.
         outcome.clear();
+        outcome.reserve(d_n * t_n);
+        for &d in ci.dt_idx.iter() {
+            let d = d as usize;
+            let area = self.dt.areas[d];
+            let ignored = area < a_rng[0] || area > a_rng[1] || self.dt.lvis_mark[d];
+            outcome.resize(
+                outcome.len() + t_n,
+                if ignored { IGNORED } else { FALSE_POSITIVE },
+            );
+        }
         if g_n == 0 {
-            // No candidate can match at any threshold. Preserve the diagnostic
-            // -1 slots when requested and repeat the ordinary unmatched outcome.
-            if keep_matches {
-                dt_match.resize(t_n * d_n, -1);
-            }
-            for &d in ci.dt_idx.iter() {
-                let d = d as usize;
-                let area = self.dt.areas[d];
-                let ignored = area < a_rng[0] || area > a_rng[1] || self.dt.lvis_mark[d];
-                outcome.resize(
-                    outcome.len() + t_n,
-                    if ignored { IGNORED } else { FALSE_POSITIVE },
-                );
-            }
             return true;
         }
-        dt_match.resize(t_n * d_n, -1);
         let gt_matched = &mut scratch.gt_matched;
         gt_matched.clear();
         gt_matched.resize(g_n, false);
@@ -1003,33 +996,16 @@ impl Evaluator {
                     if m < 0 {
                         continue;
                     }
-                    dt_match[tind * d_n + dind] = m;
+                    if keep_matches {
+                        dt_match[tind * d_n + dind] = m;
+                    }
+                    outcome[dind * t_n + tind] = if gt_ignore[m as usize] {
+                        IGNORED
+                    } else {
+                        TRUE_POSITIVE
+                    };
                     gt_matched[m as usize] = true;
                 }
-            }
-        }
-
-        // Unmatched detections outside the area range (or LVIS-marked) are
-        // ignored rather than counted as false positives.
-        outcome.resize(d_n * t_n, IGNORED);
-        for dind in 0..d_n {
-            let src = ci.dt_idx[dind] as usize;
-            let a = self.dt.areas[src];
-            let unmatched_ignored = a < a_rng[0] || a > a_rng[1] || self.dt.lvis_mark[src];
-            for tind in 0..t_n {
-                let m = dt_match[tind * d_n + dind];
-                let ignored = if m >= 0 {
-                    gt_ignore[m as usize]
-                } else {
-                    unmatched_ignored
-                };
-                outcome[dind * t_n + tind] = if ignored {
-                    IGNORED
-                } else if m >= 0 {
-                    TRUE_POSITIVE
-                } else {
-                    FALSE_POSITIVE
-                };
             }
         }
 
@@ -1664,8 +1640,6 @@ impl Evaluator {
 struct MatchScratch {
     ignore: Vec<bool>,
     gt_matched: Vec<bool>,
-    /// `dt_match` when the caller does not keep it.
-    dt_match: Vec<i32>,
     /// Ground-truth positions each detection scans; see `evaluate_img_into`.
     scan: Vec<u32>,
     /// `D + 1` offsets into `scan`.

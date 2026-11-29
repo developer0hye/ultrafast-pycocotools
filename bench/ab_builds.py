@@ -33,7 +33,10 @@ parser.add_argument('--new', required=True, help='Python of the build under test
 parser.add_argument('--out', type=Path, required=True)
 parser.add_argument('--tasks', choices=TASKS, nargs='+', default=COCO_TASKS)
 parser.add_argument('--rounds', type=int, default=6)
+parser.add_argument('--threads', type=int, nargs='+', default=[1, 2], help='thread counts to compare')
 args = parser.parse_args()
+if any(t < 1 for t in args.threads) or len(set(args.threads)) != len(args.threads):
+    parser.error('--threads requires distinct positive integers')
 I, OUT = args.inputs, args.out
 OUT.mkdir(parents=True, exist_ok=False)
 PYTHON = {'base': args.base, 'new': args.new}
@@ -41,7 +44,7 @@ rows = []
 psutil.cpu_percent()
 for r in range(args.rounds):
     builds = ('base', 'new') if r % 2 == 0 else ('new', 'base')
-    for threads in ((2, 1) if r % 2 == 0 else (1, 2)):
+    for threads in (reversed(args.threads) if r % 2 == 0 else args.threads):
         for task in args.tasks:
             gt, dt, iou_type, protocol = TASKS[task]
             for build in builds:
@@ -62,7 +65,7 @@ for r in range(args.rounds):
 (OUT / 'rows.json').write_text(json.dumps(rows, indent=1))
 print('| Task | Threads | Wall s (main → branch) | CPU s | Peak RSS MB |\n| --- | ---: | ---: | ---: | ---: |')
 for task in args.tasks:
-    for threads in (2, 1):
+    for threads in reversed(args.threads):
         m = {b: [x for x in rows if x['task'] == task and x['threads'] == threads and x['build'] == b] for b in ('base', 'new')}
         med = lambda b, k: statistics.median(x[k] for x in m[b])
         same = len({json.dumps([x['digests'], x['stats']], sort_keys=True) for x in m['base'] + m['new']}) == 1
