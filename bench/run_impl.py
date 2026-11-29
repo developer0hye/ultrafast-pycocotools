@@ -179,6 +179,12 @@ def run(impl: str, gt_path: str, dt_path: str, iou_type: str, file_inputs: bool 
     cpu_total = time.process_time() - cpu_start
     peak = peak_rss_mb()
 
+    # Measure a consumer of all curves before hashing allocates temporary bytes.
+    t = time.perf_counter()
+    curves = {k: np.asarray(ev.eval[k]) for k in ("precision", "recall", "scores")}
+    full_wall = sum(timings.values()) + (time.perf_counter() - t)
+    full_cpu = time.process_time() - cpu_start
+    full_peak = peak_rss_mb()
     stats = [float(x) for x in ev.stats]
     # Digests of the full arrays, not just the twelve summary numbers, so two
     # machines can be compared without shipping ~8 MB of doubles around. A
@@ -187,7 +193,7 @@ def run(impl: str, gt_path: str, dt_path: str, iou_type: str, file_inputs: bool 
 
     digests = {
         k: hashlib.sha256(
-            np.ascontiguousarray(ev.eval[k], dtype=np.float64).tobytes()
+            np.ascontiguousarray(curves[k], dtype=np.float64).tobytes()
         ).hexdigest()[:16]
         for k in ("precision", "recall", "scores")
     }
@@ -247,6 +253,9 @@ def run(impl: str, gt_path: str, dt_path: str, iou_type: str, file_inputs: bool 
         "digests": digests,
         "platform": f"{sys.platform}/{platform.machine()}",
         "peak_rss_mb": peak,
+        "full_wall": full_wall,
+        "full_cpu": full_cpu,
+        "full_rss_mb": full_peak,
         "python": sys.version,
         "numpy": np.__version__,
         "runtime_file_sha256": {str(path): file_digest(path) for path in runtime_paths},

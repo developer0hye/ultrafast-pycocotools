@@ -40,7 +40,7 @@ def test_gate_checks_all_reported_workloads(tmp_path):
         (tmp_path / name).write_text(json.dumps(data))
 
     (tmp_path / "files").mkdir()
-    rows = [dict(task=task, build=arm, threads=2, round=i, wall=1, rss=100)
+    rows = [dict(task=task, build=arm, threads=2, round=i, wall=1, rss=100, full_wall=1, full_rss=100)
             for task in FILE_TASKS for arm in ("base", "new") for i in range(6)]
     write("files/rows.json", rows)
     batch_names = [f"update/{batch}/{config}" for batch in
@@ -58,13 +58,16 @@ def test_gate_checks_all_reported_workloads(tmp_path):
     for row in rows:
         if row["task"] == "segm" and row["build"] == "new":
             row.update(wall=1.25, rss=110)
+        if row["task"] == "lvis-official-bbox" and row["build"] == "new":
+            row.update(full_wall=1.25, full_rss=110)
     for sample in runs["new/2t/update/detector/64img/10_iou"]:
         sample["p90_ms"] = 3
     runs["new/2t/sweep/750000det/80cat/10iou/micro/equal"][0]["digest"] = "changed"
     write("files/rows.json", rows)
     write("batches.json", dict(runs=runs))
     failures = check(tmp_path, [2])
-    for label in ("segm/2t/wall", "segm/2t/rss", "update/detector/64img/10_iou/2t/p90_ms",
+    for label in ("segm/2t/wall", "segm/2t/rss", "lvis-official-bbox/2t/full_wall", "lvis-official-bbox/2t/full_rss",
+                  "update/detector/64img/10_iou/2t/p90_ms",
                   "sweep/750000det/80cat/10iou/micro/equal/2t: batch output changed"):
         assert any(label in failure for failure in failures)
     def confirm(task, count):
@@ -72,7 +75,7 @@ def test_gate_checks_all_reported_workloads(tmp_path):
         return runs[f"base/{count}t/{task}"], runs[f"base/{count}t/{task}"]
 
     remaining = check(tmp_path, [2], confirm)
-    assert len(remaining) == 3
+    assert len(remaining) == 5
     assert not any("p90_ms" in failure for failure in remaining)
     assert any("output changed" in failure for failure in remaining)
 

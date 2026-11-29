@@ -196,6 +196,26 @@ class COCOeval:
     # core pipeline
     # ------------------------------------------------------------------
 
+    _pending_curves = None
+
+    @property
+    def eval(self) -> dict:
+        """Public mutable evaluation dictionary, including every requested category."""
+        pending = self._pending_curves
+        if pending is not None:
+            pending.expand()
+            self._pending_curves = None
+        return self.__dict__["eval"]
+
+    @eval.setter
+    def eval(self, value: dict) -> None:
+        self.__dict__["eval"] = value
+        self._pending_curves = None
+
+    def _summary_eval(self):
+        pending = self._pending_curves
+        return pending.packed if pending is not None and pending.packed is not None else self.eval
+
     def _collect(self) -> tuple[list, list, dict]:
         """Collect the annotations to evaluate, in pycocotools' order.
 
@@ -522,7 +542,10 @@ class COCOeval:
         # Native extraction owns the scalar/geometry data; release temporary
         # annotation-reference lists before allocating complete output tensors.
         del gts, dts
-        self._raw = self._engine.run(self.store_eval_imgs)
+        self._raw = self._engine.run(self.store_eval_imgs, self.lvis_style and type(self) is COCOeval)
+        if "category_slots" in self._raw:
+            from ._lvis import SparseCurves
+            self._raw["sparse_curves"] = SparseCurves(self._raw, self._raw.pop("category_slots"))
         if self.store_eval_imgs:
             self.evalImgs = self._raw["evalImgs"]
             for item in self.evalImgs:
@@ -551,6 +574,7 @@ class COCOeval:
             "recall": self._raw["recall"],
             "scores": self._raw["scores"],
         }
+        self._pending_curves = self._raw.get("sparse_curves")
         self.print_function(f"DONE (t={time.time() - tic:0.2f}s).")
 
     def _summarize(self, ap=1, iouThr=None, areaRng="all", maxDets=100) -> float:
@@ -568,7 +592,7 @@ class COCOeval:
         mind = [i for i, mDet in enumerate(p.maxDets) if mDet == maxDets]
         if self.lvis_style and len(aind) == len(mind) == 1:
             from ._lvis import valid_values
-            array = self.eval["precision" if ap == 1 else "recall"]
+            array = self._summary_eval()["precision" if ap == 1 else "recall"]
             thresholds = (list(range(array.shape[0])) if iouThr is None
                           else np.where(iouThr == p.iouThrs)[0].tolist())
             valid = valid_values(array, thresholds, list(range(array.shape[-3])), aind[0], mind[0])
@@ -599,6 +623,13 @@ class COCOeval:
         """Compute and print the 12 (detection) or 10 (keypoint) summary
         metrics, in pycocotools' order and format."""
 
+        pending = self._pending_curves
+        if pending is None:
+            return self._summarize_metrics()
+        with pending.lock:
+            return self._summarize_metrics()
+
+    def _summarize_metrics(self):
         if self.lvis_style and self.lvis_protocol == "official":
             from ._lvis import summarize
             summarize(self)
@@ -639,7 +670,7 @@ class COCOeval:
             stats[9] = self._summarize(0, maxDets=md, areaRng="large")
             return stats
 
-        if not self.eval:
+        if not self._summary_eval():
             raise Exception("Please run accumulate() first")
         iouType = self.params.iouType
         if iouType in _DET_TYPES:

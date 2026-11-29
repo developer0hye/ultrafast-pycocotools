@@ -864,12 +864,23 @@ impl Evaluator {
 
     /// Run evaluation and accumulation, returning the arrays pycocotools
     /// stores in `COCOeval.eval`.
-    #[pyo3(signature = (collect_eval_imgs=false))]
-    fn run<'py>(&self, py: Python<'py>, collect_eval_imgs: bool) -> PyResult<Bound<'py, PyDict>> {
-        let (res, eval_imgs) = py.detach(|| self.inner.run(collect_eval_imgs));
+    #[pyo3(signature = (collect_eval_imgs=false, sparse_curves=false))]
+    fn run<'py>(
+        &self,
+        py: Python<'py>,
+        collect_eval_imgs: bool,
+        sparse_curves: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (res, eval_imgs) = py.detach(|| {
+            self.inner
+                .run_with_sparse_curves(collect_eval_imgs, sparse_curves)
+        });
         let [t, r, k, a, m] = res.counts;
 
         let out = PyDict::new(py);
+        if let Some(slots) = res.category_slots {
+            out.set_item("category_slots", slots)?;
+        }
         out.set_item("counts", vec![t, r, k, a, m])?;
         let prec = ArrayD::from_shape_vec(IxDyn(&[t, r, k, a, m]), res.precision)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -1228,6 +1239,7 @@ fn _ufcoco(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(summarize_outcomes, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_bbox_results, m)?)?;
     m.add_function(wrap_pyfunction!(summary::summary_values, m)?)?;
+    m.add_function(wrap_pyfunction!(summary::expand_categories, m)?)?;
     m.add_function(wrap_pyfunction!(mask::encode, m)?)?;
     m.add_function(wrap_pyfunction!(mask::decode, m)?)?;
     m.add_function(wrap_pyfunction!(mask::merge, m)?)?;

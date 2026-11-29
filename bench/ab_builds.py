@@ -61,6 +61,7 @@ for r in range(args.rounds):
                 res = json.loads(target.read_text())
                 rows.append(dict(task=task, threads=threads, build=build, round=r, wall=res['wall_total'],
                                  cpu=res['cpu_total'], rss=res['peak_rss_mb'], digests=res['digests'], stats=res['stats'],
+                                 full_wall=res['full_wall'], full_cpu=res['full_cpu'], full_rss=res['full_rss_mb'],
                                  host_cpu=psutil.cpu_percent()))
 (OUT / 'rows.json').write_text(json.dumps(rows, indent=1))
 print('| Task | Threads | Wall s (main → branch) | CPU s | Peak RSS MB |\n| --- | ---: | ---: | ---: | ---: |')
