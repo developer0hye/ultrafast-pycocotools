@@ -102,7 +102,8 @@ first-parent history before the tested commit.
 Each runner alternates build order over six paired rounds at one and two
 Rayon threads. The file benchmarks cover COCO val2017 bbox, segmentation and
 pose, the boundary fixture, and bbox and segmentation with both LVIS
-protocols. The batch benchmarks cover 16 update configurations and 12 best-F1
+protocols. For LVIS, both the summary and the first read of all three public
+curve arrays are timed and checked for peak RSS before hashing. The batch benchmarks cover 16 update configurations and 12 best-F1
 sweeps with continuous, rounded and identical scores. Complete file output
 digests and statistics, and batch result digests, must agree. Raw timings,
 peak RSS, digests and build revisions are retained as workflow artifacts.

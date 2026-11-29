@@ -901,12 +901,16 @@ impl CompactBbox {
                 Some(SpanSegm::Raw(RawSegm::Poly { coords, ends }))
             } else {
                 let value = &self.raw[offset as usize..offset as usize + length as usize];
-                let mut de = serde_json::Deserializer::from_slice(value);
-                let parsed = SpanGeometry(base)
-                    .deserialize(&mut de)
-                    .and_then(|parsed| de.end().map(|()| parsed))
-                    .map_err(|e| e.to_string())?;
-                Some(parsed)
+                if let Some(encoded) = common_encoded_mask(value, base) {
+                    Some(encoded)
+                } else {
+                    let mut de = serde_json::Deserializer::from_slice(value);
+                    let parsed = SpanGeometry(base)
+                        .deserialize(&mut de)
+                        .and_then(|parsed| de.end().map(|()| parsed))
+                        .map_err(|e| e.to_string())?;
+                    Some(parsed)
+                }
             };
             let (h, w) = sizes[image as usize]
                 .ok_or_else(|| format!("no image entry for image_id {}", self.ids(index).0))?;
@@ -1129,27 +1133,53 @@ impl<'de> Visitor<'de> for SpanGeometry {
     }
 }
 
+// Common output of Python json.dump for a compressed RLE. Other layouts keep
+// using the existing visitor. The outer JSON span was validated on file load.
+fn common_encoded_mask(value: &[u8], base: usize) -> Option<SpanSegm> {
+    let size = value.strip_prefix(br#"{"size": ["#)?;
+    let digits = size.iter().position(|c| !c.is_ascii_digit())?;
+    if digits == 0 {
+        return None;
+    }
+    let width = size[digits..].strip_prefix(b", ")?;
+    let digits = width.iter().position(|c| !c.is_ascii_digit())?;
+    if digits == 0 {
+        return None;
+    }
+    let inner = width[digits..]
+        .strip_prefix(br#"], "counts": ""#)?
+        .strip_suffix(br#""}"#)?;
+    if inner.contains(&b'"') {
+        return None;
+    }
+    encoded_counts(inner, base)
+}
+
+fn encoded_counts(inner: &[u8], base: usize) -> Option<SpanSegm> {
+    let mut remaining = inner;
+    let mut escaped = false;
+    while let Some(i) = remaining.iter().position(|&byte| byte == b'\\') {
+        if remaining.get(i + 1) != Some(&b'\\') {
+            return None;
+        }
+        escaped = true;
+        remaining = &remaining[i + 2..];
+    }
+    Some(SpanSegm::Encoded {
+        start: inner.as_ptr() as usize - base,
+        len: inner.len() as u32,
+        escaped,
+    })
+}
+
 /// Classify a `counts` value from its validated JSON text. A string whose only
 /// escapes are `\\` pairs stays in the snapshot; any other form is decoded
 /// with the same [`Counts`] visitor as the whole-file path.
 fn span_counts(value: &serde_json::value::RawValue, base: usize) -> Result<SpanSegm, String> {
     let text = value.get().as_bytes();
     if let [b'"', inner @ .., b'"'] = text {
-        let mut escaped = false;
-        let mut plain_pairs_only = true;
-        let mut bytes = inner.iter();
-        while let Some(&byte) = bytes.next() {
-            if byte == b'\\' {
-                escaped = true;
-                plain_pairs_only &= bytes.next() == Some(&b'\\');
-            }
-        }
-        if plain_pairs_only {
-            return Ok(SpanSegm::Encoded {
-                start: inner.as_ptr() as usize - base,
-                len: inner.len() as u32,
-                escaped,
-            });
+        if let Some(encoded) = encoded_counts(inner, base) {
+            return Ok(encoded);
         }
     }
     let mut de = serde_json::Deserializer::from_str(value.get());

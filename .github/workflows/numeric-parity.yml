@@ -14,6 +14,12 @@ on:
       - '.github/workflows/numeric-parity.yml'
       - 'tests/parity_inputs.py'
       - 'tests/test_numeric_parity.py'
+      - 'tests/test_lvis_summary.py'
+      - 'rust/ufcoco-core/src/eval.rs'
+      - 'rust/ufcoco-py/src/compact.rs'
+      - 'rust/ufcoco-py/src/summary.rs'
+      - 'python/ultrafast_pycocotools/_lvis.py'
+      - 'python/ultrafast_pycocotools/cocoeval.py'
       - 'tests/test_eval_parity.py'
       - 'tests/data/parity_regressions/**'
 
@@ -52,7 +58,7 @@ jobs:
         run: |
           echo "Numeric parity seed $COCO_PARITY_SEED"
           python -c "import pycocotools.mask, ultrafast_pycocotools._ufcoco"
-          python -m pytest -q tests/test_numeric_parity.py
+          python -m pytest -q tests/test_numeric_parity.py tests/test_lvis_summary.py
       - name: Retain original and reduced inputs
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

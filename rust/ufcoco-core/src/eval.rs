@@ -263,6 +263,8 @@ pub struct EvalParams {
 pub struct EvalResult {
     /// `[T, R, K, A, M]`
     pub counts: [usize; 5],
+    /// Original category slots when empty categories were omitted from storage.
+    pub category_slots: Option<Vec<usize>>,
     /// `T*R*K*A*M`, C order
     pub precision: Vec<f64>,
     /// `T*K*A*M`, C order
@@ -1018,23 +1020,53 @@ impl Evaluator {
     /// records. It is off by default because building them is what makes
     /// upstream's memory profile bad, and almost nothing reads them.
     pub fn run(&self, collect_eval_imgs: bool) -> (EvalResult, Vec<Option<ImgEval>>) {
+        self.run_with_sparse_curves(collect_eval_imgs, false)
+    }
+
+    /// Omit all-minus-one category slices from stored curves for LVIS summaries.
+    /// The engine still owns all categories, detections and diagnostic indices.
+    pub fn run_with_sparse_curves(
+        &self,
+        collect_eval_imgs: bool,
+        compact: bool,
+    ) -> (EvalResult, Vec<Option<ImgEval>>) {
         let p = &self.params;
         let (t_n, r_n) = (p.iou_thrs.len(), p.rec_thrs.len());
-        let k_n = self.n_groups;
+        let slots = (compact && !collect_eval_imgs && p.use_cats)
+            .then(|| {
+                (0..self.n_groups)
+                    .filter(|&k| !self.gt_groups.group(k).is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|slots| slots.len() < self.n_groups && slots.len() <= self.n_groups / 2);
+        let k_n = slots.as_ref().map_or(self.n_groups, Vec::len);
         let (a_n, m_n) = (p.area_rng.len(), p.max_dets.len());
         let i_n = p.img_ids.len();
 
         // Workers publish one category at a time into the final C-order arrays.
         // Keeping every CatOut until a final transpose duplicates all output tensors.
+        // Zero allocation leaves unused pages demand-paged. Workers overwrite
+        // every packed active slice (including its -1 entries). Public curve
+        // access expands that prefix backwards inside this same allocation.
+        let allocate = |rows| {
+            let len = rows * self.n_groups * a_n * m_n;
+            if slots.is_some() {
+                vec![0.0; len]
+            } else {
+                vec![-1.0; len]
+            }
+        };
         let output = std::sync::Mutex::new(EvalResult {
-            counts: [t_n, r_n, k_n, a_n, m_n],
-            precision: vec![-1.0; t_n * r_n * k_n * a_n * m_n],
-            recall: vec![-1.0; t_n * k_n * a_n * m_n],
-            scores: vec![-1.0; t_n * r_n * k_n * a_n * m_n],
+            counts: [t_n, r_n, self.n_groups, a_n, m_n],
+            category_slots: None,
+            precision: allocate(t_n * r_n),
+            recall: allocate(t_n),
+            scores: allocate(t_n * r_n),
         });
         let per_cat: Vec<Vec<Option<ImgEval>>> = (0..k_n)
             .into_par_iter()
-            .map(|k| {
+            .map(|slot| {
+                let k = slots.as_ref().map_or(slot, |indices| indices[slot]);
                 // With no ground truth, every area has npig == 0 and all
                 // outputs retain their initial -1. Diagnostics can still
                 // expose real detections in such a category.
@@ -1118,12 +1150,12 @@ impl Evaluator {
                     let mut result = output.lock().expect("evaluation output lock poisoned");
                     let am = a_n * m_n;
                     for t in 0..t_n {
-                        let dst = (t * k_n + k) * am;
+                        let dst = (t * k_n + slot) * am;
                         result.recall[dst..dst + am]
                             .copy_from_slice(&out.recall[t * am..t * am + am]);
                         for r in 0..r_n {
                             let src = (t * r_n + r) * am;
-                            let dst = ((t * r_n + r) * k_n + k) * am;
+                            let dst = ((t * r_n + r) * k_n + slot) * am;
                             result.precision[dst..dst + am]
                                 .copy_from_slice(&out.precision[src..src + am]);
                             result.scores[dst..dst + am]
@@ -1137,12 +1169,11 @@ impl Evaluator {
 
         // Indexed parallel collection preserves the public [K][A][I] diagnostic order.
         let eval_imgs = per_cat.into_iter().flatten().collect();
-        (
-            output
-                .into_inner()
-                .expect("evaluation output lock poisoned"),
-            eval_imgs,
-        )
+        let mut result = output
+            .into_inner()
+            .expect("evaluation output lock poisoned");
+        result.category_slots = slots;
+        (result, eval_imgs)
     }
 
     /// Expand the compact per-image matches into pycocotools' `evalImgs`

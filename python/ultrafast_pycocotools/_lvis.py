@@ -17,6 +17,41 @@ def valid_values(array, thresholds, categories, area, max_det):
     return _ufcoco.summary_values(array, thresholds, categories, area, max_det)
 
 
+class SparseCurves:
+    """Packed views share their final buffers until the public dictionary is read."""
+
+    def __init__(self, raw, slots):
+        from threading import RLock
+        self.lock = RLock()
+        self.positions = {slot: i for i, slot in enumerate(slots)}
+        self.full = {k: raw[k] for k in ('precision', 'recall', 'scores')}
+        self.packed = {}
+        for name, array in self.full.items():
+            shape = list(array.shape)
+            shape[-3] = len(slots)
+            self.packed[name] = array.reshape(-1)[:int(np.prod(shape))].reshape(shape)
+
+    def expand(self):
+        from . import _ufcoco
+        with self.lock:
+            if self.packed is not None:
+                slots = list(self.positions)
+                for array in self.full.values():
+                    _ufcoco.expand_categories(array, slots)
+                self.packed = None
+
+
+def frequency_groups(evaluator):
+    groups = evaluator._lvis_freq_groups
+    pending = evaluator._pending_curves
+    if pending is None or pending.packed is None:
+        return groups
+    # Drop only -1 slices, retaining the exact order of NumPy's mean input.
+    positions = pending.positions
+    return {freq: [positions[k] for k in group if k in positions]
+            for freq, group in groups.items()}
+
+
 def collect(evaluator, ground_truth):
     p, gt, dt = evaluator.params, evaluator.cocoGt, evaluator.cocoDt
     if not p.useCats or p.iouType not in ('bbox', 'segm'):
@@ -70,8 +105,8 @@ def collect(evaluator, ground_truth):
 def frequency_stats(evaluator):
     """Reduce COCO-style LVIS frequency AP at the largest per-category limit."""
     values = {}
-    for frequency, categories in evaluator._lvis_freq_groups.items():
-        array = evaluator.eval['precision']
+    for frequency, categories in frequency_groups(evaluator).items():
+        array = evaluator._summary_eval()['precision']
         valid = valid_values(array, list(range(array.shape[0])), categories, 0, array.shape[-1] - 1)
         if valid is None:
             precision = array[:, :, categories, 0, -1]
@@ -86,17 +121,25 @@ def names(max_dets):
 
 
 def summarize(evaluator):
-    if not evaluator.eval:
+    curves = evaluator._summary_eval()
+    if not curves:
         raise RuntimeError('Please run accumulate() first')
     p = evaluator.params
+    # Unusual area selections use NumPy advanced indexing, whose broadcasting
+    # and errors depend on the full length of the category axis.
+    labels = list(p.areaRngLbl)
+    if evaluator._pending_curves is not None and any(
+            labels.count(name) != 1 for name in ('all', 'small', 'medium', 'large')):
+        curves = evaluator.eval
+    groups = frequency_groups(evaluator)
 
     def mean(ap=True, threshold=None, area='all', frequency=None):
         # Native arrays keep the COCO maxDets axis; LVIS has exactly one limit.
-        array = evaluator.eval['precision' if ap else 'recall']
+        array = curves['precision' if ap else 'recall']
         area_index = [i for i, label in enumerate(p.areaRngLbl) if label == area]
         thresholds = (list(range(array.shape[0])) if threshold is None
                       else np.where(p.iouThrs == threshold)[0].tolist())
-        categories = (evaluator._lvis_freq_groups[frequency] if ap and frequency is not None
+        categories = (groups[frequency] if ap and frequency is not None
                       else list(range(array.shape[-3])))
         if len(area_index) == 1:
             valid = valid_values(array, thresholds, categories, area_index[0], 0)
@@ -106,7 +149,7 @@ def summarize(evaluator):
         if threshold is not None:
             values = values[np.where(p.iouThrs == threshold)[0]]
         if ap and frequency is not None:
-            values = values[:, :, evaluator._lvis_freq_groups[frequency], area_index]
+            values = values[:, :, groups[frequency], area_index]
         elif ap:
             values = values[:, :, :, area_index]
         else:

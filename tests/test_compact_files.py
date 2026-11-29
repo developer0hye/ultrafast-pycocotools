@@ -432,6 +432,18 @@ def test_segmentation_spans_keep_escaped_counts_exact(tmp_path, use_cats):
     gp, dp = tmp_path / 'gt.json', tmp_path / 'dt.json'
     gp.write_text(json.dumps(data))
     text = json.dumps(dets)
+    # Fast layout, compact JSON, reversed keys, extra fields and duplicate
+    # counts must all resolve to the same last counts value as json.loads.
+    for ann, layout in zip(dets[10:13], ('compact', 'reversed', 'duplicate')):
+        mask = ann['segmentation']
+        original = json.dumps(mask)
+        if layout == 'compact':
+            replacement = json.dumps(mask, separators=(',', ':'))
+        elif layout == 'reversed':
+            replacement = json.dumps({'counts': mask['counts'], 'size': mask['size'], 'extra': True})
+        else:
+            replacement = original.replace('"counts": ', '"counts": "", "counts": ')
+        text = text.replace(original, replacement, 1)
     # One string uses a unicode escape for its backslash instead of a pair.
     first = json.dumps(dets[escaped[0]]['segmentation']['counts'])
     text = text.replace(first, first.replace('\\\\', '\\u005c'), 1)

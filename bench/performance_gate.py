@@ -136,7 +136,10 @@ def check(directory, threads, confirm_update=None):
             base, new = (files[task, count, arm] for arm in ('base', 'new'))
             if set(base) != set(range(ROUNDS)) or set(new) != set(range(ROUNDS)):
                 raise ValueError(f'{task}: incomplete file timing rounds')
-            for field, ratio, floor in [('wall', .10, 0), ('rss', .05, 4)]:
+            fields = [('wall', .10, 0), ('rss', .05, 4)]
+            if task.startswith('lvis-'):
+                fields.extend([('full_wall', .10, 0), ('full_rss', .05, 4)])
+            for field, ratio, floor in fields:
                 pairs = [(base[i][field], new[i][field]) for i in range(ROUNDS)]
                 failures.append(paired_check(f'{task}/{count}t/{field}', pairs, ratio, floor))
 
