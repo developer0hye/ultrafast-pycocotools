@@ -164,75 +164,145 @@ pub fn summarize(
     for (&k, &v) in gt_slot.iter().zip(npig_in) {
         npig[k as usize] += v;
     }
-    let reported: Vec<usize> = if npig.iter().all(|&n| n > 0) {
-        (0..k_n).collect()
-    } else {
-        let mut counted = vec![false; k_n];
-        for d in 0..d_n {
-            let k = cat[d] as usize;
-            if !counted[k]
-                && outcome[d * t_n..(d + 1) * t_n]
-                    .iter()
-                    .any(|&o| o != IGNORED)
-            {
-                counted[k] = true;
-            }
-        }
-        (0..k_n).filter(|&k| npig[k] > 0 || counted[k]).collect()
-    };
-
+    let sequential = crate::eval::run_on_caller(score.len());
     let score_thr: Vec<f64> = match cut {
         Cut::All => vec![f64::NEG_INFINITY; t_n],
         Cut::AtLeast(v) => vec![v; t_n],
-        Cut::BestF1 { micro } => {
-            let sequential = crate::eval::run_on_caller(score.len());
-            best_thresholds(
-                &cat, score, outcome, t_n, &npig, micro, exhaustive, sequential,
-            )
+        Cut::BestF1 { micro } => best_thresholds(
+            &cat, score, outcome, t_n, &npig, micro, exhaustive, sequential,
+        ),
+    };
+
+    let all_have_gt = npig.iter().all(|&n| n > 0);
+    // Single fused pass over `outcome` for `counted` (only when some category
+    // lacks GT) and `K x T` (category-major) branchless TP/FP counts.
+    let (counted, tp_kt, fp_kt) = if t_n == 0 {
+        (vec![false; k_n], Vec::new(), Vec::new())
+    } else {
+        let count_range = |start: usize, end: usize| {
+            let mut counted = if all_have_gt {
+                Vec::new()
+            } else {
+                vec![false; k_n]
+            };
+            let mut tp = vec![0i64; k_n * t_n];
+            let mut fp = vec![0i64; k_n * t_n];
+            let check_thr = cut != Cut::All;
+            if t_n == 1 {
+                let thr0 = score_thr[0];
+                for d in start..end {
+                    let o = outcome[d];
+                    if o == IGNORED {
+                        continue;
+                    }
+                    let k = cat[d] as usize;
+                    if !all_have_gt {
+                        counted[k] = true;
+                    }
+                    // `!(s >= thr)` rather than `s < thr`: a NaN score fails a threshold.
+                    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                    if check_thr && !(score[d] >= thr0) {
+                        continue;
+                    }
+                    tp[k] += (o == TRUE_POSITIVE) as i64;
+                    fp[k] += (o == FALSE_POSITIVE) as i64;
+                }
+            } else {
+                for d in start..end {
+                    let k = cat[d] as usize;
+                    let s = score[d];
+                    let base = k * t_n;
+                    let row = &outcome[d * t_n..(d + 1) * t_n];
+                    let mut any = false;
+                    for t in 0..t_n {
+                        let o = row[t];
+                        any |= o != IGNORED;
+                        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                        let pass = (!check_thr || s >= score_thr[t]) as i64;
+                        tp[base + t] += pass & ((o == TRUE_POSITIVE) as i64);
+                        fp[base + t] += pass & ((o == FALSE_POSITIVE) as i64);
+                    }
+                    if !all_have_gt && any {
+                        counted[k] = true;
+                    }
+                }
+            }
+            (counted, tp, fp)
+        };
+
+        if sequential || d_n < 8192 {
+            count_range(0, d_n)
+        } else {
+            let chunk = (d_n / (rayon::current_num_threads() * 4)).max(4096);
+            let n_chunks = d_n.div_ceil(chunk);
+            (0..n_chunks)
+                .into_par_iter()
+                .map(|c| {
+                    let s = c * chunk;
+                    let e = (s + chunk).min(d_n);
+                    count_range(s, e)
+                })
+                .reduce(
+                    || {
+                        (
+                            if all_have_gt {
+                                Vec::new()
+                            } else {
+                                vec![false; k_n]
+                            },
+                            vec![0i64; k_n * t_n],
+                            vec![0i64; k_n * t_n],
+                        )
+                    },
+                    |mut a, b| {
+                        for (ac, bc) in a.0.iter_mut().zip(b.0) {
+                            *ac |= bc;
+                        }
+                        for (at, bt) in a.1.iter_mut().zip(b.1) {
+                            *at += bt;
+                        }
+                        for (af, bf) in a.2.iter_mut().zip(b.2) {
+                            *af += bf;
+                        }
+                        a
+                    },
+                )
         }
     };
 
+    let reported: Vec<usize> = if all_have_gt {
+        (0..k_n).collect()
+    } else {
+        (0..k_n).filter(|&k| npig[k] > 0 || counted[k]).collect()
+    };
     let r_n = reported.len();
     let mut out = Summary {
         category_ids: reported.iter().map(|&k| ids[k]).collect(),
         score_thr,
         ..Summary::default()
     };
-    // `T x K` counts, filled detection by detection so `outcome` is read in
-    // order.
-    let mut tp_all = vec![0i64; t_n * k_n];
-    let mut fp_all = vec![0i64; t_n * k_n];
-    for d in 0..d_n {
-        let k = cat[d] as usize;
-        for (t, &o) in outcome[d * t_n..(d + 1) * t_n].iter().enumerate() {
-            // `!(s >= thr)` rather than `s < thr`: a NaN score fails a threshold.
-            #[allow(clippy::neg_cmp_op_on_partial_ord)]
-            if cut != Cut::All && !(score[d] >= out.score_thr[t]) {
-                continue;
-            }
-            match o {
-                TRUE_POSITIVE => tp_all[t * k_n + k] += 1,
-                FALSE_POSITIVE => fp_all[t * k_n + k] += 1,
-                _ => {}
-            }
-        }
-    }
+    out.tp.reserve(t_n * r_n);
+    out.fp.reserve(t_n * r_n);
+    out.fn_.reserve(t_n * r_n);
+    out.precision.reserve(t_n * r_n);
+    out.recall.reserve(t_n * r_n);
+    out.f1.reserve(t_n * r_n);
     for t in 0..t_n {
-        let tp = &tp_all[t * k_n..(t + 1) * k_n];
-        let fp = &fp_all[t * k_n..(t + 1) * k_n];
         let (mut mtp, mut mfp, mut mfn) = (0i64, 0i64, 0i64);
         let row = out.precision.len();
         for &k in &reported {
-            let f = npig[k] - tp[k];
-            let (p, r, f1) = ratios(tp[k], fp[k], f);
-            out.tp.push(tp[k]);
-            out.fp.push(fp[k]);
+            let tp_k = tp_kt[k * t_n + t];
+            let fp_k = fp_kt[k * t_n + t];
+            let f = npig[k] - tp_k;
+            let (p, r, f1) = ratios(tp_k, fp_k, f);
+            out.tp.push(tp_k);
+            out.fp.push(fp_k);
             out.fn_.push(f);
             out.precision.push(p);
             out.recall.push(r);
             out.f1.push(f1);
-            mtp += tp[k];
-            mfp += fp[k];
+            mtp += tp_k;
+            mfp += fp_k;
             mfn += f;
         }
         let (p, r, f1) = ratios(mtp, mfp, mfn);
@@ -262,6 +332,472 @@ pub fn summarize(
     out
 }
 
+/// Inverse of [`desc_key`] for any non-NaN score other than `-0.0`.
+#[inline]
+fn undesc_key(key: u64) -> f64 {
+    let ascending = !key;
+    let bits = if ascending >> 63 == 1 {
+        ascending & !(1u64 << 63)
+    } else {
+        key
+    };
+    f64::from_bits(bits)
+}
+
+/// Self-contained 16-byte detection for fast threshold sweeps (`t_n <= 16` and
+/// no `-0.0` scores), avoiding post-sort random gathers of `score`/`cat`/`outcome`.
+#[derive(Clone, Copy)]
+struct PackedEntry {
+    key: u64,
+    /// Two bits per threshold `t`: 0 = IGNORED, 1 = TRUE_POSITIVE, 2 = FALSE_POSITIVE.
+    packed: u32,
+    /// Macro column index (`u32::MAX` when the category has no ground truth).
+    col: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn best_thresholds_packed(
+    cat: &[u32],
+    score: &[f64],
+    outcome: &[u8],
+    t_n: usize,
+    npig: &[i64],
+    micro: bool,
+    exhaustive: bool,
+    sequential: bool,
+) -> Option<Vec<f64>> {
+    const NEG_ZERO_BITS: u64 = (-0.0f64).to_bits();
+    let d_n = score.len();
+    let mut column = Vec::new();
+    let mut npig_gt = Vec::new();
+    if !micro {
+        column.resize(npig.len(), u32::MAX);
+        for (k, &v) in npig.iter().enumerate() {
+            if v > 0 {
+                column[k] = npig_gt.len() as u32;
+                npig_gt.push(v);
+            }
+        }
+    }
+
+    let pack_range = |start: usize, end: usize| -> Option<Vec<PackedEntry>> {
+        let mut out = Vec::with_capacity(end - start);
+        if t_n == 1 {
+            for d in start..end {
+                let s = score[d];
+                if s.to_bits() == NEG_ZERO_BITS {
+                    return None;
+                }
+                if s.is_nan() {
+                    continue;
+                }
+                let packed = (outcome[d] as u32).min(2);
+                if packed == 0 {
+                    continue;
+                }
+                let col = if micro { 0 } else { column[cat[d] as usize] };
+                out.push(PackedEntry {
+                    key: desc_key(s),
+                    packed,
+                    col,
+                });
+            }
+        } else {
+            for d in start..end {
+                let s = score[d];
+                if s.to_bits() == NEG_ZERO_BITS {
+                    return None;
+                }
+                if s.is_nan() {
+                    continue;
+                }
+                let row = &outcome[d * t_n..(d + 1) * t_n];
+                let mut packed = 0u32;
+                for (t, &o) in row.iter().enumerate() {
+                    packed |= (o as u32).min(2) << (2 * t);
+                }
+                if packed == 0 {
+                    continue;
+                }
+                let col = if micro { 0 } else { column[cat[d] as usize] };
+                out.push(PackedEntry {
+                    key: desc_key(s),
+                    packed,
+                    col,
+                });
+            }
+        }
+        Some(out)
+    };
+
+    let mut entries: Vec<PackedEntry> = if sequential || d_n < 16_384 {
+        pack_range(0, d_n)?
+    } else {
+        let chunk = (d_n / (rayon::current_num_threads() * 4)).max(8192);
+        let n_chunks = d_n.div_ceil(chunk);
+        let parts: Vec<Option<Vec<PackedEntry>>> = (0..n_chunks)
+            .into_par_iter()
+            .map(|c| {
+                let s = c * chunk;
+                let e = (s + chunk).min(d_n);
+                pack_range(s, e)
+            })
+            .collect();
+        let parts: Vec<Vec<PackedEntry>> = parts.into_iter().collect::<Option<_>>()?;
+        let total: usize = parts.iter().map(Vec::len).sum();
+        let mut merged = Vec::with_capacity(total);
+        for p in parts {
+            merged.extend_from_slice(&p);
+        }
+        merged
+    };
+
+    if entries.is_empty() {
+        return Some(vec![f64::INFINITY; t_n]);
+    }
+    // DESIGN.md rule 2 exception: `entries` contains no `NaN` and no `-0.0`,
+    // so every equal-key entry has identical `f64` bits. Within a tied-score
+    // group, micro counts are exact integer sums; in macro mode, the running
+    // F1 sum depends on `dirty` order only within `sweep_tolerance`, and the
+    // final cut decision uses exact integer counts at group boundaries. Thus
+    // unstable sort by `key` is bit-identical to stable sort and avoids
+    // allocating a merge buffer.
+    if !sequential && entries.len() >= 8192 {
+        entries.par_sort_unstable_by_key(|e| e.key);
+    } else {
+        entries.sort_unstable_by_key(|e| e.key);
+    }
+
+    let npig_total: i64 = npig.iter().sum();
+    let res = if micro {
+        if sequential || t_n == 1 {
+            best_micro_packed_range(&entries, 0, t_n, npig_total)
+        } else {
+            let threads = rayon::current_num_threads().min(t_n);
+            let step = t_n.div_ceil(threads);
+            let ranges: Vec<(usize, usize)> = (0..t_n)
+                .step_by(step)
+                .map(|t0| (t0, (t0 + step).min(t_n)))
+                .collect();
+            ranges
+                .into_par_iter()
+                .flat_map(|(t0, t1)| best_micro_packed_range(&entries, t0, t1, npig_total))
+                .collect()
+        }
+    } else if sequential || t_n == 1 {
+        (0..t_n)
+            .map(|t| best_macro_packed(&entries, t, &npig_gt, exhaustive))
+            .collect()
+    } else {
+        (0..t_n)
+            .into_par_iter()
+            .map(|t| best_macro_packed(&entries, t, &npig_gt, exhaustive))
+            .collect()
+    };
+    Some(res)
+}
+
+/// Branchless multi-threshold micro F1 sweep over [`PackedEntry`] for
+/// thresholds `t0..t1` in one pass, with exact division-free pruning:
+/// `ratios(tp, fp, npig_total - tp).2 <= (2 * tp) / (tp + fp + npig_total) + 4 * eps`,
+/// so `2 * tp <= (top - 16 * eps) * (tp + fp + npig_total)` cannot beat `top`.
+fn best_micro_packed_range(
+    entries: &[PackedEntry],
+    t0: usize,
+    t1: usize,
+    npig_total: i64,
+) -> Vec<f64> {
+    let m = t1 - t0;
+    let shift0 = 2 * t0;
+    let mut tp = [0i64; 16];
+    let mut fp = [0i64; 16];
+    let mut prev_tot = [0i64; 16];
+    let mut has_any = [false; 16];
+    let mut top = [f64::NEG_INFINITY; 16];
+    let mut rhs = [f64::NEG_INFINITY; 16];
+    let mut best_key = [0u64; 16];
+
+    #[inline(always)]
+    fn eval_cut(
+        tp: i64,
+        fp: i64,
+        npig_total: i64,
+        key: u64,
+        top: &mut f64,
+        rhs_coeff: &mut f64,
+        best_key: &mut u64,
+    ) {
+        if *top >= 0.0 {
+            if tp == 0 || npig_total == 0 {
+                return;
+            }
+            let num = 2.0 * tp as f64;
+            let den = tp as f64 + fp as f64 + npig_total as f64;
+            if num <= *rhs_coeff * den {
+                return;
+            }
+        }
+        let (_, _, f1) = ratios(tp, fp, npig_total - tp);
+        if f1 > *top {
+            *top = f1;
+            *rhs_coeff = f1 - 16.0 * f64::EPSILON;
+            *best_key = key;
+        }
+    }
+
+    let mut group_key = entries[0].key;
+    for e in entries {
+        if e.key != group_key {
+            for j in 0..m {
+                let tot = tp[j] + fp[j];
+                if tot != prev_tot[j] {
+                    prev_tot[j] = tot;
+                    has_any[j] = true;
+                    eval_cut(
+                        tp[j],
+                        fp[j],
+                        npig_total,
+                        group_key,
+                        &mut top[j],
+                        &mut rhs[j],
+                        &mut best_key[j],
+                    );
+                }
+            }
+            group_key = e.key;
+        }
+        let mut p = e.packed >> shift0;
+        for j in 0..m {
+            tp[j] += (p & 1) as i64;
+            fp[j] += ((p >> 1) & 1) as i64;
+            p >>= 2;
+        }
+    }
+    for j in 0..m {
+        let tot = tp[j] + fp[j];
+        if tot != prev_tot[j] {
+            has_any[j] = true;
+            eval_cut(
+                tp[j],
+                fp[j],
+                npig_total,
+                group_key,
+                &mut top[j],
+                &mut rhs[j],
+                &mut best_key[j],
+            );
+        }
+    }
+    (0..m)
+        .map(|j| {
+            if has_any[j] {
+                undesc_key(best_key[j])
+            } else {
+                f64::INFINITY
+            }
+        })
+        .collect()
+}
+
+/// Macro F1 sweep over [`PackedEntry`] with per-cut batched `quick_f1` updates
+/// and online candidate pruning.
+fn best_macro_packed(
+    entries: &[PackedEntry],
+    t: usize,
+    npig_gt: &[i64],
+    exhaustive: bool,
+) -> f64 {
+    let shift = 2 * t;
+    let n_gt = npig_gt.len();
+    if exhaustive {
+        let mut tp = vec![0i64; n_gt];
+        let mut fp = vec![0i64; n_gt];
+        let mut has_group = false;
+        let mut group_key = 0u64;
+        let mut top = f64::NEG_INFINITY;
+        let mut best_key = 0u64;
+        for e in entries {
+            let o = (e.packed >> shift) & 3;
+            if o == 0 {
+                continue;
+            }
+            if has_group {
+                if e.key != group_key {
+                    let value =
+                        mean((0..n_gt).map(|c| ratios(tp[c], fp[c], npig_gt[c] - tp[c]).2));
+                    if value > top {
+                        top = value;
+                        best_key = group_key;
+                    }
+                    group_key = e.key;
+                }
+            } else {
+                has_group = true;
+                group_key = e.key;
+            }
+            if e.col != u32::MAX {
+                let k = e.col as usize;
+                tp[k] += (o & 1) as i64;
+                fp[k] += (o >> 1) as i64;
+            }
+        }
+        if !has_group {
+            return f64::INFINITY;
+        }
+        let value = mean((0..n_gt).map(|c| ratios(tp[c], fp[c], npig_gt[c] - tp[c]).2));
+        if value > top {
+            best_key = group_key;
+        }
+        return undesc_key(best_key);
+    }
+
+    let mut tp = vec![0i64; n_gt];
+    let mut fp = vec![0i64; n_gt];
+    let mut f1 = vec![0.0f64; n_gt];
+    let mut in_dirty = vec![0u8; n_gt];
+    let mut dirty: Vec<u32> = Vec::with_capacity(n_gt.min(256));
+    let prune_margin = 4.0 * sweep_tolerance(entries.len(), n_gt);
+    let mut cands: Vec<(usize, u64, f64)> = Vec::with_capacity(64);
+
+    let mut total = 0.0f64;
+    let mut top = f64::NEG_INFINITY;
+    let mut n_kept = 0usize;
+    let mut any_gt_ever = false;
+    let mut has_group = false;
+    let mut first_group_key: Option<u64> = None;
+    let mut group_key = 0u64;
+    let mut group_end_pos = 0usize;
+
+    #[allow(clippy::too_many_arguments)]
+    let flush_group = |end_pos: usize,
+                       key: u64,
+                       dirty: &mut Vec<u32>,
+                       in_dirty: &mut [u8],
+                       tp: &[i64],
+                       fp: &[i64],
+                       f1: &mut [f64],
+                       total: &mut f64,
+                       top: &mut f64,
+                       cands: &mut Vec<(usize, u64, f64)>,
+                       first_group_key: &mut Option<u64>| {
+        let first = first_group_key.is_none();
+        if first {
+            *first_group_key = Some(key);
+        }
+        // Keep the very first cut even when it only touches `npig == 0`
+        // categories: if every later cut also achieves macro F1 == 0, ties
+        // go to the highest threshold (cut 0), matching `best_macro_cut`.
+        if dirty.is_empty() && !first {
+            return;
+        }
+        for &k in dirty.iter() {
+            let k = k as usize;
+            in_dirty[k] = 0;
+            let after = quick_f1(tp[k], fp[k], npig_gt[k] - tp[k]);
+            *total += after - f1[k];
+            f1[k] = after;
+        }
+        dirty.clear();
+        let cur = *total;
+        if cur > *top + prune_margin {
+            cands.clear();
+            *top = cur;
+            cands.push((end_pos, key, cur));
+        } else if cur > *top {
+            *top = cur;
+            cands.push((end_pos, key, cur));
+        } else if cur >= *top - prune_margin {
+            cands.push((end_pos, key, cur));
+        }
+    };
+
+    for (pos, e) in entries.iter().enumerate() {
+        let o = (e.packed >> shift) & 3;
+        if o == 0 {
+            continue;
+        }
+        if has_group {
+            if e.key != group_key {
+                flush_group(
+                    group_end_pos,
+                    group_key,
+                    &mut dirty,
+                    &mut in_dirty,
+                    &tp,
+                    &fp,
+                    &mut f1,
+                    &mut total,
+                    &mut top,
+                    &mut cands,
+                    &mut first_group_key,
+                );
+                group_key = e.key;
+            }
+        } else {
+            has_group = true;
+            group_key = e.key;
+        }
+        group_end_pos = pos;
+        n_kept += 1;
+        if e.col != u32::MAX {
+            let k = e.col as usize;
+            tp[k] += (o & 1) as i64;
+            fp[k] += (o >> 1) as i64;
+            if in_dirty[k] == 0 {
+                in_dirty[k] = 1;
+                dirty.push(e.col);
+            }
+            any_gt_ever = true;
+        }
+    }
+    if !has_group {
+        return f64::INFINITY;
+    }
+    flush_group(
+        group_end_pos,
+        group_key,
+        &mut dirty,
+        &mut in_dirty,
+        &tp,
+        &fp,
+        &mut f1,
+        &mut total,
+        &mut top,
+        &mut cands,
+        &mut first_group_key,
+    );
+    if n_gt == 0 || !any_gt_ever {
+        return undesc_key(first_group_key.unwrap());
+    }
+
+    let margin = 2.0 * sweep_tolerance(n_kept, n_gt);
+    cands.retain(|&(_, _, run)| run >= top - margin);
+
+    tp.fill(0);
+    fp.fill(0);
+    let mut best_val = f64::NEG_INFINITY;
+    let mut best_key = cands[0].1;
+    let mut cand_i = 0usize;
+    let last_pos = cands.last().unwrap().0;
+    for (pos, e) in entries[..=last_pos].iter().enumerate() {
+        let o = (e.packed >> shift) & 3;
+        if o != 0 && e.col != u32::MAX {
+            let k = e.col as usize;
+            tp[k] += (o & 1) as i64;
+            fp[k] += (o >> 1) as i64;
+        }
+        if pos == cands[cand_i].0 {
+            let value = mean((0..n_gt).map(|c| ratios(tp[c], fp[c], npig_gt[c] - tp[c]).2));
+            if value > best_val {
+                best_val = value;
+                best_key = cands[cand_i].1;
+            }
+            cand_i += 1;
+        }
+    }
+    undesc_key(best_key)
+}
+
 /// The score cut that maximizes F1 at each IoU threshold.
 ///
 /// Candidates are the distinct scores of detections that count (not ignored,
@@ -278,14 +814,44 @@ fn best_thresholds(
     exhaustive: bool,
     sequential: bool,
 ) -> Vec<f64> {
-    // Sorted once: a stable sort keeps the relative order of any subset, so
-    // filtering the sorted detections equals sorting each threshold's live ones.
+    if t_n == 0 {
+        return Vec::new();
+    }
+    if t_n <= 16 {
+        if let Some(res) = best_thresholds_packed(
+            cat, score, outcome, t_n, npig, micro, exhaustive, sequential,
+        ) {
+            return res;
+        }
+    }
+    best_thresholds_fallback(
+        cat, score, outcome, t_n, npig, micro, exhaustive, sequential,
+    )
+}
+
+/// Previous reference / fallback sweep (`t_n > 16` or `-0.0` present):
+/// stable sort once and sweep per threshold.
+#[allow(clippy::too_many_arguments)]
+fn best_thresholds_fallback(
+    cat: &[u32],
+    score: &[f64],
+    outcome: &[u8],
+    t_n: usize,
+    npig: &[i64],
+    micro: bool,
+    exhaustive: bool,
+    sequential: bool,
+) -> Vec<f64> {
     let mut keyed: Vec<(u64, u32)> = score
         .iter()
         .enumerate()
         .map(|(d, &s)| (desc_key(s), d as u32))
         .collect();
-    keyed.sort_by_key(|&(key, _)| key);
+    if !sequential && keyed.len() >= 8192 {
+        keyed.par_sort_by_key(|&(key, _)| key);
+    } else {
+        keyed.sort_by_key(|&(key, _)| key);
+    }
     // Gathered once in sorted order, so every pass below reads sequentially.
     let s_score: Vec<f64> = keyed.iter().map(|&(_, d)| score[d as usize]).collect();
     let s_cat: Vec<u32> = keyed.iter().map(|&(_, d)| cat[d as usize]).collect();
@@ -767,6 +1333,228 @@ mod tests {
                     true,
                 );
                 assert_eq!(fast, slow);
+            }
+        }
+    }
+
+    #[test]
+    fn undesc_key_inverts_desc_key_for_non_nan_non_neg_zero() {
+        let values = [
+            0.5,
+            0.0,
+            1.0,
+            -1.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1e-300,
+            -1e-300,
+            f64::MAX,
+            f64::MIN,
+            f64::MIN_POSITIVE,
+            f64::MIN_POSITIVE / 2.0,
+            -f64::MIN_POSITIVE / 2.0,
+        ];
+        for &v in &values {
+            assert_eq!(undesc_key(desc_key(v)).to_bits(), v.to_bits(), "{v}");
+        }
+    }
+
+    #[test]
+    fn packed_and_fallback_sweeps_agree_with_exhaustive_across_edge_cases() {
+        // Exercise packed (t_n <= 16, no -0.0) and fallback (t_n > 16 or -0.0)
+        // paths across NaN scores, -0.0 ties, all-ignored thresholds, empty GT
+        // categories, and single-detection inputs.
+        let mut seed = 1337u64;
+        let mut next = |m: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+        for &(t_n, with_neg_zero, with_nan) in &[
+            (1usize, false, false),
+            (10, false, true),
+            (16, false, true),
+            (17, false, false),
+            (4, true, true),
+        ] {
+            let n = 600;
+            let cats: Vec<i64> = (0..n).map(|_| next(6) as i64).collect();
+            let scores: Vec<f64> = (0..n)
+                .map(|i| {
+                    if with_nan && i % 23 == 0 {
+                        f64::NAN
+                    } else if with_neg_zero && i % 19 == 0 {
+                        -0.0
+                    } else if i % 17 == 0 {
+                        0.0
+                    } else {
+                        next(40) as f64 / 40.0 - 0.1
+                    }
+                })
+                .collect();
+            let mut outcome = Vec::with_capacity(n * t_n);
+            for i in 0..n {
+                for t in 0..t_n {
+                    let o = if t == t_n - 1 && t_n > 2 {
+                        IG
+                    } else {
+                        [IG, TP, FP][next(3) as usize]
+                    };
+                    outcome.push(if cats[i] == 0 && o == TP { FP } else { o });
+                }
+            }
+            let ids: Vec<i64> = (0..6).collect();
+            let npig = vec![0, 50, 80, 0, 120, 40];
+            for micro in [false, true] {
+                let fast = summarize(
+                    &cats,
+                    &scores,
+                    &outcome,
+                    t_n,
+                    &ids,
+                    &npig,
+                    Cut::BestF1 { micro },
+                    false,
+                );
+                let slow = summarize(
+                    &cats,
+                    &scores,
+                    &outcome,
+                    t_n,
+                    &ids,
+                    &npig,
+                    Cut::BestF1 { micro },
+                    true,
+                );
+                assert_eq!(fast, slow, "t_n={t_n} neg0={with_neg_zero} nan={with_nan} micro={micro}");
+                assert!(fast
+                    .score_thr
+                    .iter()
+                    .zip(&slow.score_thr)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        }
+    }
+
+    #[test]
+    fn macro_best_f1_keeps_first_cut_when_leading_group_has_no_gt_and_all_gt_dets_are_fp() {
+        // Highest-scoring group only contains a category with npig == 0, and
+        // later GT-category detections are all FP so every cut has macro F1 == 0.
+        // Ties must go to the highest threshold (0.9), matching best_macro_cut.
+        let fast = summarize(
+            &[2, 1],
+            &[0.9, 0.6],
+            &[FP, FP],
+            1,
+            &[1, 2],
+            &[1, 0],
+            Cut::BestF1 { micro: false },
+            false,
+        );
+        let slow = summarize(
+            &[2, 1],
+            &[0.9, 0.6],
+            &[FP, FP],
+            1,
+            &[1, 2],
+            &[1, 0],
+            Cut::BestF1 { micro: false },
+            true,
+        );
+        assert_eq!(fast.score_thr, vec![0.9]);
+        assert_eq!(fast, slow);
+
+        // Two-threshold variant: threshold 0 hits the zero-TP case while
+        // threshold 1 has a TP at the lower score.
+        let fast2 = summarize(
+            &[2, 1],
+            &[0.9, 0.6],
+            &[FP, FP, FP, TP],
+            2,
+            &[1, 2],
+            &[1, 0],
+            Cut::BestF1 { micro: false },
+            false,
+        );
+        let slow2 = summarize(
+            &[2, 1],
+            &[0.9, 0.6],
+            &[FP, FP, FP, TP],
+            2,
+            &[1, 2],
+            &[1, 0],
+            Cut::BestF1 { micro: false },
+            true,
+        );
+        assert_eq!(fast2.score_thr, vec![0.9, 0.6]);
+        assert_eq!(fast2, slow2);
+    }
+
+    #[test]
+    fn packed_matches_fallback_across_shapes_and_parallel_thresholds() {
+        let mut seed = 0xfeed_face_cafe_beefu64;
+        let mut next = |m: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+        // Cover small + large (>16384 parallel packing & >8192 par_sort) inputs,
+        // t_n in [1, 2, 10, 16], micro/macro, npig == 0 categories, 0-TP IoU
+        // columns, heavy score ties, and NaN scores.
+        for &(n, t_n) in &[(1200usize, 1usize), (1500, 2), (2500, 10), (20_000, 16)] {
+            let n_cats = 12usize;
+            let cat: Vec<u32> = (0..n).map(|_| next(n_cats as u64) as u32).collect();
+            let score: Vec<f64> = (0..n)
+                .map(|i| {
+                    if i % 97 == 0 {
+                        f64::NAN
+                    } else if i % 5 == 0 {
+                        (next(30) as f64) / 30.0
+                    } else {
+                        (next(10_000) as f64) / 10_000.0
+                    }
+                })
+                .collect();
+            let mut outcome = Vec::with_capacity(n * t_n);
+            for i in 0..n {
+                let has_gt = cat[i] >= 3;
+                for t in 0..t_n {
+                    let o = if t + 1 == t_n && t_n >= 10 {
+                        // Last IoU column has zero TPs (exercises zero-F1 tie breaks).
+                        if next(4) == 0 { IG } else { FP }
+                    } else if t == t_n.saturating_sub(2) && t_n >= 10 {
+                        // All-ignored column.
+                        IG
+                    } else {
+                        let raw = [IG, TP, FP][next(3) as usize];
+                        if !has_gt && raw == TP { FP } else { raw }
+                    };
+                    outcome.push(o);
+                }
+            }
+            let npig: Vec<i64> = (0..n_cats)
+                .map(|c| if c < 3 { 0 } else { 80 + c as i64 * 17 })
+                .collect();
+            for micro in [false, true] {
+                for sequential in [true, false] {
+                    let packed = best_thresholds_packed(
+                        &cat, &score, &outcome, t_n, &npig, micro, false, sequential,
+                    )
+                    .expect("no -0.0 and t_n <= 16");
+                    let fallback = best_thresholds_fallback(
+                        &cat, &score, &outcome, t_n, &npig, micro, false, sequential,
+                    );
+                    assert_eq!(packed.len(), fallback.len());
+                    for (t, (a, b)) in packed.iter().zip(&fallback).enumerate() {
+                        assert_eq!(
+                            a.to_bits(),
+                            b.to_bits(),
+                            "n={n} t_n={t_n} micro={micro} seq={sequential} t={t}: {a} vs {b}"
+                        );
+                    }
+                }
             }
         }
     }

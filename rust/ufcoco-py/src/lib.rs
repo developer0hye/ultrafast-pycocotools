@@ -25,7 +25,7 @@ use numpy::IntoPyArray;
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyFloat, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,6 +93,61 @@ pub(crate) type IdMap<V> = HashMap<i64, V, IdBuild>;
 /// `(image slot, category slot)` pairs; see [`IdHasher`].
 pub(crate) type GroupSet = HashSet<(u32, u32), IdBuild>;
 
+/// Fast integer-ID to slot lookup: uses a flat lookup table when IDs occupy a
+/// compact range (such as COCO categories `1..=90`), falling back to [`IdMap`].
+pub(crate) enum SlotMap {
+    Dense { lo: i64, table: Vec<u32> },
+    Sparse(IdMap<u32>),
+}
+
+impl SlotMap {
+    pub(crate) fn from_ids(ids: &[i64]) -> Self {
+        let len = ids.len();
+        if len == 0 {
+            return SlotMap::Dense {
+                lo: 0,
+                table: Vec::new(),
+            };
+        }
+        let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+        for &id in ids {
+            lo = lo.min(id);
+            hi = hi.max(id);
+        }
+        let limit = (4 * len as i64 + 4096).min(1_000_000);
+        if let Some(span) = hi.checked_sub(lo).filter(|&s| s < limit) {
+            let mut table = vec![u32::MAX; span as usize + 1];
+            for (i, &id) in ids.iter().enumerate() {
+                table[(id - lo) as usize] = i as u32;
+            }
+            return SlotMap::Dense { lo, table };
+        }
+        let map: IdMap<u32> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (v, i as u32))
+            .collect();
+        SlotMap::Sparse(map)
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, id: i64) -> Option<u32> {
+        match self {
+            SlotMap::Dense { lo, table } => {
+                let off = id.wrapping_sub(*lo) as u64;
+                if off < table.len() as u64 {
+                    let v = table[off as usize];
+                    if v != u32::MAX {
+                        return Some(v);
+                    }
+                }
+                None
+            }
+            SlotMap::Sparse(map) => map.get(&id).copied(),
+        }
+    }
+}
+
 #[cfg(feature = "alloc-stats")]
 #[global_allocator]
 static GLOBAL: alloc::Counting = alloc::Counting;
@@ -156,13 +211,15 @@ enum RawSegm {
     FromBbox([f64; 4]),
 }
 
+#[inline]
 fn get_f64(d: &Bound<'_, PyDict>, key: &Bound<'_, PyString>) -> PyResult<Option<f64>> {
     Ok(match d.get_item(key)? {
-        Some(v) if !v.is_none() => Some(v.extract()?),
+        Some(v) if !v.is_none() => Some(read_float(&v)?),
         _ => None,
     })
 }
 
+#[inline]
 fn get_i64(d: &Bound<'_, PyDict>, key: &Bound<'_, PyString>) -> PyResult<Option<i64>> {
     Ok(match d.get_item(key)? {
         Some(v) if !v.is_none() => Some(v.extract()?),
@@ -228,12 +285,26 @@ fn read_bbox(v: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
     Ok(out)
 }
 
-fn read_segm(d: &Bound<'_, PyDict>, keys: &Keys<'_>, bbox: [f64; 4]) -> PyResult<RawSegm> {
+fn read_segm(
+    d: &Bound<'_, PyDict>,
+    keys: &Keys<'_>,
+    bbox: Option<[f64; 4]>,
+) -> PyResult<RawSegm> {
+    let fallback = || -> PyResult<RawSegm> {
+        let bb = match bbox {
+            Some(b) => b,
+            None => match d.get_item(keys.bbox)? {
+                Some(v) if !v.is_none() => read_bbox(&v)?,
+                _ => [0.0; 4],
+            },
+        };
+        Ok(RawSegm::FromBbox(bb))
+    };
     let Some(seg) = d.get_item(keys.segmentation)? else {
-        return Ok(RawSegm::FromBbox(bbox));
+        return fallback();
     };
     if seg.is_none() {
-        return Ok(RawSegm::FromBbox(bbox));
+        return fallback();
     }
     if let Ok(sd) = seg.cast::<PyDict>() {
         let counts = sd
@@ -242,8 +313,8 @@ fn read_segm(d: &Bound<'_, PyDict>, keys: &Keys<'_>, bbox: [f64; 4]) -> PyResult
         if let Ok(b) = counts.cast::<PyBytes>() {
             return Ok(RawSegm::Compressed(b.as_bytes().to_vec()));
         }
-        if let Ok(s) = counts.extract::<String>() {
-            return Ok(RawSegm::Compressed(s.into_bytes()));
+        if let Ok(s) = counts.cast::<PyString>() {
+            return Ok(RawSegm::Compressed(s.to_str()?.as_bytes().to_vec()));
         }
         return Ok(RawSegm::Uncompressed(counts.extract()?));
     }
@@ -363,7 +434,7 @@ fn new_instances_with_geom(n: usize, geom: GeomStore) -> Instances {
         areas: Vec::with_capacity(n),
         iscrowd: Vec::with_capacity(n),
         ignore: Vec::with_capacity(n),
-        lvis_mark: Vec::with_capacity(n),
+        lvis_mark: Vec::new(),
         bboxes: Vec::new(),
         img_slot: Vec::with_capacity(n),
         cat_slot: Vec::with_capacity(n),
@@ -469,8 +540,8 @@ fn extract_both(
     dt_anns: &Bound<'_, PyList>,
     iou_type: IouType,
     img_sizes: &IdMap<(u32, u32)>,
-    img_slot: &IdMap<u32>,
-    cat_slot: &IdMap<u32>,
+    img_slot: &SlotMap,
+    cat_slot: &SlotMap,
     boundary_dilation: f64,
 ) -> PyResult<(Instances, Instances, ExtractTimings)> {
     let keys = Keys::new(py);
@@ -574,8 +645,8 @@ fn read_annotations(
     is_gt: bool,
     iou_type: IouType,
     img_sizes: &IdMap<(u32, u32)>,
-    img_slot: &IdMap<u32>,
-    cat_slot: &IdMap<u32>,
+    img_slot: &SlotMap,
+    cat_slot: &SlotMap,
     keys: &Keys<'_>,
     needs_mask: bool,
     inst: &mut Instances,
@@ -594,21 +665,51 @@ fn read_annotations(
         let category_id = get_i64(d, keys.category_id)?.unwrap_or(-1);
         inst.ids.push(get_i64(d, keys.id)?.unwrap_or(i as i64 + 1));
         inst.img_slot
-            .push(img_slot.get(&image_id).copied().unwrap_or(u32::MAX));
+            .push(img_slot.get(image_id).unwrap_or(u32::MAX));
         inst.cat_slot
-            .push(cat_slot.get(&category_id).copied().unwrap_or(u32::MAX));
-        inst.scores.push(get_f64(d, keys.score)?.unwrap_or(0.0));
+            .push(cat_slot.get(category_id).unwrap_or(u32::MAX));
+        inst.scores.push(if is_gt {
+            0.0
+        } else {
+            get_f64(d, keys.score)?.unwrap_or(0.0)
+        });
 
-        let bbox: [f64; 4] = match d.get_item(keys.bbox)? {
-            Some(v) if !v.is_none() => read_bbox(&v)?,
-            _ => [0.0; 4],
+        // For mask evaluation, avoid looking up and unpacking `bbox` unless
+        // `area` or `segmentation` actually falls back to it.
+        let need_bbox_upfront = matches!(
+            inst.geom,
+            GeomStore::Bboxes(_) | GeomStore::Keypoints { .. }
+        );
+        let mut bbox_opt: Option<[f64; 4]> = if need_bbox_upfront {
+            Some(match d.get_item(keys.bbox)? {
+                Some(v) if !v.is_none() => read_bbox(&v)?,
+                _ => [0.0; 4],
+            })
+        } else {
+            None
         };
-        inst.areas
-            .push(get_f64(d, keys.area)?.unwrap_or(bbox[2] * bbox[3]));
-        let iscrowd = get_i64(d, keys.iscrowd)?.unwrap_or(0) != 0;
-        inst.iscrowd.push(iscrowd);
+        let area = match get_f64(d, keys.area)? {
+            Some(a) => a,
+            None => {
+                let bb = match bbox_opt {
+                    Some(b) => b,
+                    None => {
+                        let b = match d.get_item(keys.bbox)? {
+                            Some(v) if !v.is_none() => read_bbox(&v)?,
+                            _ => [0.0; 4],
+                        };
+                        bbox_opt = Some(b);
+                        b
+                    }
+                };
+                bb[2] * bb[3]
+            }
+        };
+        inst.areas.push(area);
 
         if is_gt {
+            let iscrowd = get_i64(d, keys.iscrowd)?.unwrap_or(0) != 0;
+            inst.iscrowd.push(iscrowd);
             // pycocotools' `_prepare` writes
             //     gt['ignore'] = gt['ignore'] if 'ignore' in gt else 0
             //     gt['ignore'] = 'iscrowd' in gt and gt['iscrowd']
@@ -622,19 +723,16 @@ fn read_annotations(
                 ig = get_i64(d, keys.num_keypoints)?.unwrap_or(0) == 0 || ig;
             }
             inst.ignore.push(ig);
-        } else {
-            inst.ignore.push(false);
         }
-        // Federated ignore flags are enabled only by configure_lvis, never by COCO input metadata.
-        inst.lvis_mark.push(false);
+        // Federated ignore flags are populated only by configure_lvis.
 
         match &mut inst.geom {
-            GeomStore::Bboxes(v) => v.push(bbox),
+            GeomStore::Bboxes(v) => v.push(bbox_opt.unwrap()),
             GeomStore::Keypoints {
                 data, visible, k, ..
             } => {
                 if is_gt {
-                    inst.bboxes.push(bbox);
+                    inst.bboxes.push(bbox_opt.unwrap());
                 }
                 if let Some(points) = d.get_item(keys.keypoints)?.filter(|v| !v.is_none()) {
                     let n = points.len()?;
@@ -674,7 +772,7 @@ fn read_annotations(
                 let (h, w) = *img_sizes.get(&image_id).ok_or_else(|| {
                     PyKeyError::new_err(format!("no image entry for image_id {image_id}"))
                 })?;
-                raw_chunk.push((read_segm(d, keys, bbox)?, h, w));
+                raw_chunk.push((read_segm(d, keys, bbox_opt)?, h, w));
             }
         }
 
@@ -735,16 +833,8 @@ impl Evaluator {
         boundary_dilation: f64,
     ) -> PyResult<Self> {
         let it = iou_type_from_str(iou_type)?;
-        let img_map: IdMap<u32> = img_ids
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| (v, i as u32))
-            .collect();
-        let cat_map: IdMap<u32> = cat_ids
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| (v, i as u32))
-            .collect();
+        let img_map = SlotMap::from_ids(&img_ids);
+        let cat_map = SlotMap::from_ids(&cat_ids);
 
         let empty = PyList::empty(py);
         let compact_gt = gt_anns.extract::<PyRef<compact::CompactBbox>>().ok();
@@ -783,11 +873,11 @@ impl Evaluator {
             )
         });
         if let Some(source) = compact_gt {
+            let source = &*source;
             gt = if it == IouType::Bbox {
-                source.instances(true, |index| source.slot(index, &img_map, &cat_map))
+                py.detach(|| source.instances(true, |index| source.slot(index, &img_map, &cat_map)))
             } else {
                 let slots = gt_slots.as_deref().expect("slots for geometry extraction");
-                let source = &*source;
                 py.detach(|| {
                     source.geometry_instances(
                         true,
@@ -795,7 +885,7 @@ impl Evaluator {
                         &img_sizes,
                         &img_ids,
                         slots,
-                        cat_map.len(),
+                        cat_ids.len(),
                         boundary_dilation,
                         &extract,
                         dt_groups.as_ref(),
@@ -809,11 +899,13 @@ impl Evaluator {
             (mask_geometry && compact_dt.is_some()).then(|| instance_groups(&gt, use_cats));
         drop(gt_slots);
         if let Some(source) = compact_dt {
+            let source = &*source;
             dt = if it == IouType::Bbox {
-                source.instances(false, |index| source.slot(index, &img_map, &cat_map))
+                py.detach(|| {
+                    source.instances(false, |index| source.slot(index, &img_map, &cat_map))
+                })
             } else {
                 let slots = dt_slots.as_deref().expect("slots for geometry extraction");
-                let source = &*source;
                 py.detach(|| {
                     source.geometry_instances(
                         false,
@@ -821,7 +913,7 @@ impl Evaluator {
                         &img_sizes,
                         &img_ids,
                         slots,
-                        cat_map.len(),
+                        cat_ids.len(),
                         boundary_dilation,
                         &extract,
                         gt_groups.as_ref(),
@@ -844,10 +936,8 @@ impl Evaluator {
             kpt_sigmas,
             use_area,
         };
-        Ok(Evaluator {
-            inner: CoreEvaluator::new(params, gt, dt),
-            extract,
-        })
+        let inner = py.detach(|| CoreEvaluator::new(params, gt, dt));
+        Ok(Evaluator { inner, extract })
     }
 
     #[pyo3(signature = (gt_ignore, non_exhaustive, preserve_crowds=false))]
@@ -1171,13 +1261,39 @@ fn prepare_bbox_results(py: Python<'_>, annotations: &Bound<'_, PyList>) -> PyRe
     let area_key = intern!(py, "area");
     let id_key = intern!(py, "id");
     let crowd_key = intern!(py, "iscrowd");
+    let zero = 0i64.into_pyobject(py)?;
     for (i, ann) in annotations.iter().enumerate() {
+        if let Ok(d) = ann.cast_exact::<PyDict>() {
+            let bbox = d
+                .get_item(bbox_key)?
+                .ok_or_else(|| PyKeyError::new_err("bbox"))?;
+            if let Ok(list) = bbox.cast_exact::<PyList>() {
+                if list.len() >= 4 {
+                    let w = list.get_item(2)?;
+                    let h = list.get_item(3)?;
+                    if let (Ok(wf), Ok(hf)) = (w.cast_exact::<PyFloat>(), h.cast_exact::<PyFloat>())
+                    {
+                        d.set_item(area_key, wf.value() * hf.value())?;
+                    } else {
+                        d.set_item(area_key, w.mul(h)?)?;
+                    }
+                    d.set_item(id_key, i + 1)?;
+                    d.set_item(crowd_key, &zero)?;
+                    continue;
+                }
+            }
+            let area = bbox.get_item(2)?.mul(bbox.get_item(3)?)?;
+            d.set_item(area_key, area)?;
+            d.set_item(id_key, i + 1)?;
+            d.set_item(crowd_key, &zero)?;
+            continue;
+        }
         let bbox = ann.get_item(bbox_key)?;
         // PyNumber multiplication preserves ints, floats, NumPy scalars and overrides.
         let area = bbox.get_item(2)?.mul(bbox.get_item(3)?)?;
         ann.set_item(area_key, area)?;
         ann.set_item(id_key, i + 1)?;
-        ann.set_item(crowd_key, 0)?;
+        ann.set_item(crowd_key, &zero)?;
     }
     Ok(())
 }
@@ -1195,13 +1311,104 @@ fn index_annotations<'py>(
     let id_key = intern!(py, "id");
     let image_key = intern!(py, "image_id");
     let category_key = intern!(py, "category_id");
+    // Fast Rust-side caches for exact `int` keys (disabled immediately if any
+    // non-`int` key appears, preserving Python's `1 == 1.0 == True` hashing).
+    let mut img_cache_ok = true;
+    let mut img_cache: IdMap<Bound<'py, PyList>> = IdMap::default();
+    let mut last_img: Option<(i64, Bound<'py, PyList>)> = None;
+    let mut cat_cache_ok = true;
+    let mut cat_cache: IdMap<Bound<'py, PyList>> = IdMap::default();
+
     for ann in annotations.iter() {
-        // Generic item access preserves dictionary-subclass overrides.
-        let image = ann.get_item(image_key)?;
-        append_index(py, &images, &image, &ann)?;
-        anns.set_item(ann.get_item(id_key)?, &ann)?;
-        if with_categories {
-            append_index(py, &categories, &ann.get_item(category_key)?, &image)?;
+        let (image, id, cat_opt) = if let Ok(d) = ann.cast_exact::<PyDict>() {
+            let image = d
+                .get_item(image_key)?
+                .ok_or_else(|| PyKeyError::new_err("image_id"))?;
+            let id = d
+                .get_item(id_key)?
+                .ok_or_else(|| PyKeyError::new_err("id"))?;
+            let cat = if with_categories {
+                Some(
+                    d.get_item(category_key)?
+                        .ok_or_else(|| PyKeyError::new_err("category_id"))?,
+                )
+            } else {
+                None
+            };
+            (image, id, cat)
+        } else {
+            // Generic item access preserves dictionary-subclass overrides.
+            let image = ann.get_item(image_key)?;
+            let id = ann.get_item(id_key)?;
+            let cat = if with_categories {
+                Some(ann.get_item(category_key)?)
+            } else {
+                None
+            };
+            (image, id, cat)
+        };
+
+        if img_cache_ok {
+            if let Some(img_id) = image
+                .cast_exact::<PyInt>()
+                .ok()
+                .and_then(|v| v.extract::<i64>().ok())
+            {
+                if let Some((last_id, ref list)) = last_img {
+                    if last_id == img_id {
+                        list.append(&ann)?;
+                    } else if let Some(list) = img_cache.get(&img_id) {
+                        list.append(&ann)?;
+                        last_img = Some((img_id, list.clone()));
+                    } else {
+                        let list = PyList::empty(py);
+                        list.append(&ann)?;
+                        images.set_item(&image, &list)?;
+                        img_cache.insert(img_id, list.clone());
+                        last_img = Some((img_id, list));
+                    }
+                } else {
+                    let list = PyList::empty(py);
+                    list.append(&ann)?;
+                    images.set_item(&image, &list)?;
+                    img_cache.insert(img_id, list.clone());
+                    last_img = Some((img_id, list));
+                }
+            } else {
+                img_cache_ok = false;
+                img_cache.clear();
+                last_img = None;
+                append_index(py, &images, &image, &ann)?;
+            }
+        } else {
+            append_index(py, &images, &image, &ann)?;
+        }
+
+        anns.set_item(id, &ann)?;
+
+        if let Some(cat) = cat_opt {
+            if cat_cache_ok {
+                if let Some(cat_id) = cat
+                    .cast_exact::<PyInt>()
+                    .ok()
+                    .and_then(|v| v.extract::<i64>().ok())
+                {
+                    if let Some(list) = cat_cache.get(&cat_id) {
+                        list.append(&image)?;
+                    } else {
+                        let list = PyList::empty(py);
+                        list.append(&image)?;
+                        categories.set_item(&cat, &list)?;
+                        cat_cache.insert(cat_id, list);
+                    }
+                } else {
+                    cat_cache_ok = false;
+                    cat_cache.clear();
+                    append_index(py, &categories, &cat, &image)?;
+                }
+            } else {
+                append_index(py, &categories, &cat, &image)?;
+            }
         }
     }
     Ok((anns, images, categories))

@@ -25,18 +25,45 @@ use pyo3::types::{PyDict, PyList, PyString};
 use ufcoco_core::eval::{EvalParams, Evaluator, GeomStore, Instances, IouType};
 use ufcoco_core::IGNORED;
 
-/// Python's `repr` of a shape tuple.
-fn shape_repr(shape: &[usize]) -> String {
-    match shape {
-        [one] => format!("({one},)"),
-        _ => format!(
-            "({})",
-            shape
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+/// Stack-allocated array shape for the common 0D/1D/2D cases.
+enum Shape {
+    D0,
+    D1(usize),
+    D2(usize, usize),
+    Many(Vec<usize>),
+}
+
+impl Shape {
+    #[inline]
+    fn from_slice(s: &[usize]) -> Self {
+        match s {
+            [] => Self::D0,
+            [a] => Self::D1(*a),
+            [a, b] => Self::D2(*a, *b),
+            _ => Self::Many(s.to_vec()),
+        }
+    }
+
+    #[inline]
+    fn is_n_by_4(&self, n: usize) -> bool {
+        matches!(*self, Self::D2(r, 4) if r == n)
+    }
+
+    /// Python's `repr` of a shape tuple.
+    fn repr(&self) -> String {
+        match self {
+            Self::D0 => "()".to_string(),
+            Self::D1(one) => format!("({one},)"),
+            Self::D2(a, b) => format!("({a}, {b})"),
+            Self::Many(shape) => format!(
+                "({})",
+                shape
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
     }
 }
 
@@ -51,26 +78,78 @@ fn shape_repr(shape: &[usize]) -> String {
 
 /// Append a NumPy array of a common dtype as float64 in C order and return
 /// its shape, or `None` for anything else.
-fn typed_f64(value: &Bound<'_, PyAny>, out: &mut Vec<f64>) -> Option<Vec<usize>> {
+fn typed_f64(value: &Bound<'_, PyAny>, out: &mut Vec<f64>) -> Option<Shape> {
     if let Ok(array) = value.cast::<PyArrayDyn<f64>>() {
         let view = unsafe { array.as_array() };
         match view.as_slice() {
             Some(values) => out.extend_from_slice(values),
             None => out.extend(view.iter().copied()),
         }
-        return Some(view.shape().to_vec());
+        return Some(Shape::from_slice(view.shape()));
     }
     macro_rules! typed {
         ($($t:ty),*) => {$(
             if let Ok(array) = value.cast::<PyArrayDyn<$t>>() {
                 let view = unsafe { array.as_array() };
-                out.extend(view.iter().map(|&x| x as f64));
-                return Some(view.shape().to_vec());
+                match view.as_slice() {
+                    Some(values) => out.extend(values.iter().map(|&x| x as f64)),
+                    None => out.extend(view.iter().map(|&x| x as f64)),
+                }
+                return Some(Shape::from_slice(view.shape()));
             }
         )*};
     }
     typed!(f32, i64, i32);
     None
+}
+
+/// Fast path for reading contiguous aligned `(n, 4)` `f64` or `f32` box arrays
+/// straight into `dest` without going through a scratch buffer.
+fn typed_boxes_direct(
+    value: &Bound<'_, PyAny>,
+    n: usize,
+    xyxy: bool,
+    dest: &mut Vec<[f64; 4]>,
+) -> bool {
+    if let Ok(array) = value.cast::<numpy::PyArray2<f64>>() {
+        if array.shape() == [n, 4] && array.is_c_contiguous() && array.is_aligned() {
+            if let Ok(s) = unsafe { array.as_slice() } {
+                dest.reserve(n);
+                if xyxy {
+                    for b in s.chunks_exact(4) {
+                        dest.push([b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+                    }
+                } else {
+                    for b in s.chunks_exact(4) {
+                        dest.push([b[0], b[1], b[2], b[3]]);
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    if let Ok(array) = value.cast::<numpy::PyArray2<f32>>() {
+        if array.shape() == [n, 4] && array.is_c_contiguous() && array.is_aligned() {
+            if let Ok(s) = unsafe { array.as_slice() } {
+                dest.reserve(n);
+                if xyxy {
+                    for b in s.chunks_exact(4) {
+                        let (x0, y0, x1, y1) =
+                            (b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64);
+                        dest.push([x0, y0, x1 - x0, y1 - y0]);
+                    }
+                } else {
+                    for b in s.chunks_exact(4) {
+                        dest.push([b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64]);
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    false
 }
 
 /// Append a NumPy array of a common integer dtype as int64 in C order and
@@ -88,7 +167,11 @@ fn typed_i64(value: &Bound<'_, PyAny>, out: &mut Vec<i64>) -> Option<usize> {
     macro_rules! typed {
         ($($t:ty),*) => {$(
             if let Ok(array) = value.cast::<PyArrayDyn<$t>>() {
-                out.extend(unsafe { array.as_array() }.iter().map(|&x| x as i64));
+                let view = unsafe { array.as_array() };
+                match view.as_slice() {
+                    Some(values) => out.extend(values.iter().map(|&x| x as i64)),
+                    None => out.extend(view.iter().map(|&x| x as i64)),
+                }
                 return Some(out.len() - before);
             }
         )*};
@@ -118,7 +201,7 @@ fn read_f64(
     value: &Bound<'_, PyAny>,
     convert: &Bound<'_, PyAny>,
     out: &mut Vec<f64>,
-) -> PyResult<Vec<usize>> {
+) -> PyResult<Shape> {
     if let Some(shape) = typed_f64(value, out) {
         return Ok(shape);
     }
@@ -127,8 +210,11 @@ fn read_f64(
     }
     let converted = convert.call1((value, intern!(value.py(), "f64")))?;
     let view = unsafe { converted.cast::<PyArrayDyn<f64>>()?.as_array() };
-    out.extend(view.iter().copied());
-    Ok(view.shape().to_vec())
+    match view.as_slice() {
+        Some(values) => out.extend_from_slice(values),
+        None => out.extend(view.iter().copied()),
+    }
+    Ok(Shape::from_slice(view.shape()))
 }
 
 /// Append `value` as int64 in C order; returns how many values were read.
@@ -145,11 +231,11 @@ fn read_i64(
     }
     let before = out.len();
     let converted = convert.call1((value, intern!(value.py(), "i64")))?;
-    out.extend(
-        unsafe { converted.cast::<PyArrayDyn<i64>>()?.as_array() }
-            .iter()
-            .copied(),
-    );
+    let view = unsafe { converted.cast::<PyArrayDyn<i64>>()?.as_array() };
+    match view.as_slice() {
+        Some(values) => out.extend_from_slice(values),
+        None => out.extend(view.iter().copied()),
+    }
     Ok(out.len() - before)
 }
 
@@ -168,7 +254,6 @@ fn lookup<'py>(
 }
 
 /// One side of a batch, as engine columns.
-#[derive(Default)]
 struct Side {
     img: Vec<u32>,
     cat: Vec<i64>,
@@ -179,8 +264,35 @@ struct Side {
     score: Vec<f64>,
 }
 
+impl Side {
+    fn with_capacity(cap: usize, is_gt: bool) -> Self {
+        Side {
+            img: Vec::with_capacity(cap),
+            cat: Vec::with_capacity(cap),
+            boxes: Vec::with_capacity(cap),
+            area: if is_gt {
+                Vec::with_capacity(cap)
+            } else {
+                Vec::new()
+            },
+            crowd: if is_gt {
+                Vec::with_capacity(cap)
+            } else {
+                Vec::new()
+            },
+            score: if is_gt {
+                Vec::new()
+            } else {
+                Vec::with_capacity(cap)
+            },
+        }
+    }
+}
+
 struct Reader<'a, 'py> {
     convert: &'a Bound<'py, PyAny>,
+    k_iscrowd: &'a Bound<'py, PyString>,
+    k_area: &'a Bound<'py, PyString>,
     xyxy: bool,
     flat: Vec<f64>,
     ints: Vec<i64>,
@@ -210,42 +322,31 @@ impl<'py> Reader<'_, 'py> {
         let n = read_i64(labels, self.convert, &mut side.cat)?;
         // Common detector output already has the destination row layout.
         // Other layouts and shapes retain the normal conversion and validation.
-        if let Ok(array) = boxes.cast::<numpy::PyArray2<f64>>() {
-            if array.shape() == [n, 4] && array.is_c_contiguous() && array.is_aligned() {
-                // Same GIL-held read as typed_f64 above.
-                let values = unsafe { array.as_slice()? };
-                if self.xyxy {
-                    side.boxes.extend(
-                        values
-                            .chunks_exact(4)
-                            .map(|b| [b[0], b[1], b[2] - b[0], b[3] - b[1]]),
-                    );
-                } else {
-                    side.boxes
-                        .extend(values.chunks_exact(4).map(|b| [b[0], b[1], b[2], b[3]]));
-                }
-                side.img.resize(side.img.len() + n, i as u32);
-                return Ok(n);
-            }
+        if typed_boxes_direct(boxes, n, self.xyxy, &mut side.boxes) {
+            side.img.resize(side.img.len() + n, i as u32);
+            return Ok(n);
         }
         self.flat.clear();
         let mut shape = read_f64(boxes, self.convert, &mut self.flat)?;
         if self.flat.is_empty() {
-            shape = vec![0, 4];
+            shape = Shape::D2(0, 4);
         }
-        if shape != [n, 4] {
+        if !shape.is_n_by_4(n) {
             side.cat.truncate(start);
             return Err(PyValueError::new_err(format!(
                 "{name}[{i}]['boxes'] must have shape ({n}, 4), not {}",
-                shape_repr(&shape)
+                shape.repr()
             )));
         }
-        for b in self.flat.chunks_exact(4) {
-            side.boxes.push(if self.xyxy {
-                [b[0], b[1], b[2] - b[0], b[3] - b[1]]
-            } else {
-                [b[0], b[1], b[2], b[3]]
-            });
+        side.boxes.reserve(n);
+        if self.xyxy {
+            for b in self.flat.chunks_exact(4) {
+                side.boxes.push([b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+            }
+        } else {
+            for b in self.flat.chunks_exact(4) {
+                side.boxes.push([b[0], b[1], b[2], b[3]]);
+            }
         }
         side.img.resize(side.img.len() + n, i as u32);
         Ok(n)
@@ -258,10 +359,9 @@ impl<'py> Reader<'_, 'py> {
         i: usize,
         gt: &mut Side,
     ) -> PyResult<()> {
-        let py = item.py();
         let n = self.boxes(columns, "targets", i, gt)?;
         let first = gt.boxes.len() - n;
-        match lookup(item, intern!(py, "iscrowd"))? {
+        match lookup(item, self.k_iscrowd)? {
             Some(value) => {
                 self.ints.clear();
                 let m = read_i64(&value, self.convert, &mut self.ints)?;
@@ -274,7 +374,7 @@ impl<'py> Reader<'_, 'py> {
             }
             None => gt.crowd.resize(gt.crowd.len() + n, false),
         }
-        match lookup(item, intern!(py, "area"))? {
+        match lookup(item, self.k_area)? {
             Some(value) => {
                 self.flat.clear();
                 read_f64(&value, self.convert, &mut self.flat)?;
@@ -313,9 +413,12 @@ impl<'py> Reader<'_, 'py> {
     }
 }
 
-fn image_id(item: &Bound<'_, PyAny>, convert: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
-    let py = item.py();
-    let Some(value) = lookup(item, intern!(py, "image_id"))? else {
+fn image_id(
+    item: &Bound<'_, PyAny>,
+    key: &Bound<'_, PyString>,
+    convert: &Bound<'_, PyAny>,
+) -> PyResult<Option<i64>> {
+    let Some(value) = lookup(item, key)? else {
         return Ok(None);
     };
     if let Ok(v) = value.extract::<i64>() {
@@ -323,7 +426,7 @@ fn image_id(item: &Bound<'_, PyAny>, convert: &Bound<'_, PyAny>) -> PyResult<Opt
     }
     Ok(Some(
         convert
-            .call1((value, intern!(py, "int")))?
+            .call1((value, intern!(item.py(), "int")))?
             .extract::<i64>()?,
     ))
 }
@@ -356,19 +459,25 @@ pub fn box_batch<'py>(
             targets.len()
         )));
     }
-    let (mut gt, mut dt) = (Side::default(), Side::default());
+    let mut gt = Side::with_capacity(n_img.saturating_mul(8).min(65_536), true);
+    let mut dt = Side::with_capacity(n_img.saturating_mul(32).min(262_144), false);
+    let (boxes, scores, labels, k_iscrowd, k_area, k_image_id) = (
+        intern!(py, "boxes"),
+        intern!(py, "scores"),
+        intern!(py, "labels"),
+        intern!(py, "iscrowd"),
+        intern!(py, "area"),
+        intern!(py, "image_id"),
+    );
     let mut reader = Reader {
         convert,
+        k_iscrowd,
+        k_area,
         xyxy,
         flat: Vec::new(),
         ints: Vec::new(),
     };
     let image_ids = PyList::empty(py);
-    let (boxes, scores, labels) = (
-        intern!(py, "boxes"),
-        intern!(py, "scores"),
-        intern!(py, "labels"),
-    );
     for i in 0..n_img {
         let (pred, target) = (preds.get_item(i)?, targets.get_item(i)?);
         // Every required key is checked before any value is read, as the
@@ -384,7 +493,10 @@ pub fn box_batch<'py>(
         );
         reader.target(&target, [&t_labels, &t_boxes], i, &mut gt)?;
         reader.pred([&p_scores, &p_labels, &p_boxes], i, &mut dt)?;
-        let given = match (image_id(&pred, convert)?, image_id(&target, convert)?) {
+        let given = match (
+            image_id(&pred, k_image_id, convert)?,
+            image_id(&target, k_image_id, convert)?,
+        ) {
             (Some(a), Some(b)) if a != b => {
                 return Err(PyValueError::new_err(format!(
                     "image {i}: preds and targets give different image_id [{}, {}]",
@@ -397,82 +509,97 @@ pub fn box_batch<'py>(
         image_ids.append(given)?;
     }
 
-    let (cat_ids, gt_slot, dt_slot) = ufcoco_core::metrics::category_slots(&gt.cat, &dt.cat);
-    let (g_n, d_n) = (gt.cat.len(), dt.cat.len());
-    let gt_inst = Instances {
-        ids: (1..=g_n as i64).collect(),
-        scores: vec![0.0; g_n],
-        areas: gt.area,
-        ignore: gt.crowd.clone(),
-        iscrowd: gt.crowd,
-        lvis_mark: vec![false; g_n],
-        bboxes: Vec::new(),
-        img_slot: gt.img,
-        cat_slot: gt_slot,
-        geom: GeomStore::Bboxes(gt.boxes),
-    };
-    let dt_inst = Instances {
-        ids: (1..=d_n as i64).collect(),
-        // `prepare_bbox_results` / loadRes: `area = bb[2] * bb[3]`.
-        areas: dt.boxes.iter().map(|b| b[2] * b[3]).collect(),
-        scores: dt.score,
-        iscrowd: vec![false; d_n],
-        ignore: vec![false; d_n],
-        lvis_mark: vec![false; d_n],
-        bboxes: Vec::new(),
-        img_slot: dt.img,
-        cat_slot: dt_slot,
-        geom: GeomStore::Bboxes(dt.boxes),
-    };
     let t_n = iou_thrs.len();
-    let params = EvalParams {
-        img_ids: (0..n_img as i64).collect(),
-        cat_ids: cat_ids.clone(),
-        iou_thrs,
-        // Only `run` reads the recall grid; outcomes do not.
-        rec_thrs: vec![0.0],
-        max_dets: vec![max_det],
-        area_rng: vec![area_rng],
-        use_cats,
-        iou_type: IouType::Bbox,
-        kpt_sigmas: Vec::new(),
-        use_area: true,
-    };
-    let out = py.detach(|| Evaluator::new(params, gt_inst, dt_inst).outcomes(0, max_det));
+    let (det_cat, score, outcome, gt_cat, npig) = py.detach(|| {
+        let (cat_ids, gt_slot, dt_slot) = ufcoco_core::metrics::category_slots(&gt.cat, &dt.cat);
+        let gt_inst = Instances {
+            ids: Vec::new(),
+            scores: Vec::new(),
+            areas: gt.area,
+            ignore: gt.crowd.clone(),
+            iscrowd: gt.crowd,
+            lvis_mark: Vec::new(),
+            bboxes: Vec::new(),
+            img_slot: gt.img,
+            cat_slot: gt_slot,
+            geom: GeomStore::Bboxes(gt.boxes),
+        };
+        let dt_inst = Instances {
+            ids: Vec::new(),
+            // `prepare_bbox_results` / loadRes: `area = bb[2] * bb[3]`.
+            areas: dt.boxes.iter().map(|b| b[2] * b[3]).collect(),
+            scores: dt.score,
+            iscrowd: Vec::new(),
+            ignore: Vec::new(),
+            lvis_mark: Vec::new(),
+            bboxes: Vec::new(),
+            img_slot: dt.img,
+            cat_slot: dt_slot,
+            geom: GeomStore::Bboxes(dt.boxes),
+        };
+        let params = EvalParams {
+            img_ids: (0..n_img as i64).collect(),
+            cat_ids: cat_ids.clone(),
+            iou_thrs,
+            // Only `run` reads the recall grid; outcomes do not.
+            rec_thrs: vec![0.0],
+            max_dets: vec![max_det],
+            area_rng: vec![area_rng],
+            use_cats,
+            iou_type: IouType::Bbox,
+            kpt_sigmas: Vec::new(),
+            use_area: true,
+        };
+        let out = Evaluator::new(params, gt_inst, dt_inst).outcomes(0, max_det);
 
-    // A detection ignored at every threshold is in no count and no cut.
-    let (mut det_cat, mut score, mut outcome) = (Vec::new(), Vec::new(), Vec::new());
-    for (d, row) in out
-        .outcome
-        .chunks_exact(t_n.max(1))
-        .enumerate()
-        .take(out.score.len())
-    {
-        if row.iter().any(|&o| o != IGNORED) {
-            det_cat.push(if use_cats {
-                cat_ids[out.cat_slot[d] as usize]
-            } else {
-                -1
-            });
-            score.push(out.score[d]);
-            outcome.extend_from_slice(row);
+        // A detection ignored at every threshold is in no count and no cut.
+        let n_out = out.score.len();
+        let mut det_cat = Vec::with_capacity(n_out);
+        let mut score = Vec::with_capacity(n_out);
+        let mut outcome = Vec::with_capacity(out.outcome.len());
+        if t_n == 1 {
+            for d in 0..n_out {
+                let o = out.outcome[d];
+                if o != IGNORED {
+                    det_cat.push(if use_cats {
+                        cat_ids[out.cat_slot[d] as usize]
+                    } else {
+                        -1
+                    });
+                    score.push(out.score[d]);
+                    outcome.push(o);
+                }
+            }
+        } else if t_n > 1 {
+            for (d, row) in out.outcome.chunks_exact(t_n).enumerate().take(n_out) {
+                if row.iter().any(|&o| o != IGNORED) {
+                    det_cat.push(if use_cats {
+                        cat_ids[out.cat_slot[d] as usize]
+                    } else {
+                        -1
+                    });
+                    score.push(out.score[d]);
+                    outcome.extend_from_slice(row);
+                }
+            }
         }
-    }
-    let gt_cat = if use_cats { cat_ids } else { vec![-1] };
-    let npig: Vec<i64> = out.npig.iter().map(|&v| v as i64).collect();
+        let gt_cat = if use_cats { cat_ids } else { vec![-1] };
+        let npig: Vec<i64> = out.npig.iter().map(|&v| v as i64).collect();
+        (det_cat, score, outcome, gt_cat, npig)
+    });
 
     let kept = score.len();
     let d = PyDict::new(py);
-    d.set_item("image_ids", image_ids)?;
-    d.set_item("det_cat", Array1::from_vec(det_cat).into_pyarray(py))?;
-    d.set_item("score", Array1::from_vec(score).into_pyarray(py))?;
+    d.set_item(intern!(py, "image_ids"), image_ids)?;
+    d.set_item(intern!(py, "det_cat"), Array1::from_vec(det_cat).into_pyarray(py))?;
+    d.set_item(intern!(py, "score"), Array1::from_vec(score).into_pyarray(py))?;
     d.set_item(
-        "outcome",
+        intern!(py, "outcome"),
         Array2::from_shape_vec((kept, t_n), outcome)
             .map_err(|e| PyValueError::new_err(e.to_string()))?
             .into_pyarray(py),
     )?;
-    d.set_item("gt_cat", Array1::from_vec(gt_cat).into_pyarray(py))?;
-    d.set_item("npig", Array1::from_vec(npig).into_pyarray(py))?;
+    d.set_item(intern!(py, "gt_cat"), Array1::from_vec(gt_cat).into_pyarray(py))?;
+    d.set_item(intern!(py, "npig"), Array1::from_vec(npig).into_pyarray(py))?;
     Ok(d)
 }

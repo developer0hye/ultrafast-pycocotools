@@ -154,41 +154,7 @@ impl Rle {
     /// reciprocal division (see [`ColumnDivider`]) instead of a hardware
     /// divide per run; the integers, and so both results, are unchanged.
     pub fn bbox_and_area(&self) -> ([f64; 4], u32) {
-        let h = self.h;
-        let w = self.w;
-        let m = (self.cnts.len() / 2) * 2;
-        if m == 0 {
-            return ([0.0, 0.0, 0.0, 0.0], 0);
-        }
-        let divider = ColumnDivider::new(h);
-        let (mut xs, mut ys) = (w, h);
-        let (mut xe, mut ye) = (0u32, 0u32);
-        let mut cc: u32 = 0;
-        let mut area: u32 = 0;
-        for pair in self.cnts.chunks_exact(2) {
-            cc = cc.wrapping_add(pair[0]);
-            let (x0, y0) = divider.split(cc);
-            cc = cc.wrapping_add(pair[1]);
-            let (x1, y1) = divider.split(cc.wrapping_sub(1));
-            area = area.wrapping_add(pair[1]);
-            if x0 < x1 {
-                ys = 0;
-                ye = h.saturating_sub(1);
-            }
-            xs = xs.min(x0).min(x1);
-            xe = xe.max(x0).max(x1);
-            ys = ys.min(y0).min(y1);
-            ye = ye.max(y0).max(y1);
-        }
-        (
-            [
-                xs as f64,
-                ys as f64,
-                (xe.wrapping_sub(xs).wrapping_add(1)) as f64,
-                (ye.wrapping_sub(ys).wrapping_add(1)) as f64,
-            ],
-            area,
-        )
+        bbox_and_area_slice(&self.cnts, self.h, self.w)
     }
 
     /// `rleToBbox`: tight [x, y, w, h] box around the set pixels.
@@ -260,39 +226,21 @@ impl Rle {
     /// containing 2s produces transitions between 1 and 2 just like the C.
     pub fn encode(mask: &[u8], h: u32, w: u32) -> Rle {
         let mut cnts: Vec<u32> = Vec::with_capacity(16);
-        let mut p: u8 = 0;
-        let mut c: u32 = 0;
-        // Object masks mostly contain long runs. Slice equality lets LLVM
-        // compare a whole block at once without architecture-specific SIMD.
-        let mut blocks = mask.chunks_exact(32);
-        for block in &mut blocks {
-            if block == [p; 32] {
-                c += 32;
-                continue;
-            }
-            for &t in block {
-                if t != p {
-                    cnts.push(c);
-                    c = 0;
-                    p = t;
-                }
-                c += 1;
-            }
-        }
-        for &t in blocks.remainder() {
-            if t != p {
-                cnts.push(c);
-                c = 0;
-                p = t;
-            }
-            c += 1;
-        }
-        cnts.push(c);
+        Self::encode_into(mask, &mut cnts);
         Rle {
             h,
             w,
             cnts: tight(cnts),
         }
+    }
+
+    /// [`Rle::encode`] writing raw run counts into a reusable buffer without
+    /// shrinking capacity.
+    pub fn encode_into(mask: &[u8], cnts: &mut Vec<u32>) {
+        cnts.clear();
+        let mut enc = RleEncoder::with_buf(std::mem::take(cnts));
+        enc.push_slice(mask);
+        *cnts = enc.finish();
     }
 
     /// `rleToString`: LEB128-like, 6 bits per char, ASCII 48..111.
@@ -302,25 +250,8 @@ impl Rle {
     /// off-by-one is part of the on-disk format and every COCO annotation
     /// file in the wild is encoded with it.
     pub fn to_string(&self) -> Vec<u8> {
-        let m = self.cnts.len();
-        let mut s: Vec<u8> = Vec::with_capacity(m * 2);
-        for i in 0..m {
-            // i64 rather than C `long`: see the module docs.
-            let mut x = self.cnts[i] as i64;
-            if i > 2 {
-                x -= self.cnts[i - 2] as i64;
-            }
-            let mut more = true;
-            while more {
-                let mut c = (x & 0x1f) as u8;
-                x >>= 5; // arithmetic shift, matching signed `long` in C
-                more = if c & 0x10 != 0 { x != -1 } else { x != 0 };
-                if more {
-                    c |= 0x20;
-                }
-                s.push(c + 48);
-            }
-        }
+        let mut s = Vec::new();
+        encode_counts_to_string(&self.cnts, &mut s);
         s
     }
 
@@ -346,39 +277,293 @@ impl Rle {
     }
 }
 
-/// The `rleFrString` decoder shared by [`Rle::from_str`] and
-/// [`Rle::from_json_counts`].
-fn decode_counts(s: &[u8], escaped: bool) -> Vec<u32> {
-    if escaped {
-        decode_counts_as::<true>(s)
-    } else {
-        decode_counts_as::<false>(s)
+/// Streaming run-length encoder matching [`Rle::encode`] byte for byte.
+pub struct RleEncoder {
+    p: u8,
+    c: u32,
+    cnts: Vec<u32>,
+}
+
+impl RleEncoder {
+    pub fn new() -> Self {
+        Self::with_buf(Vec::with_capacity(64))
+    }
+
+    pub fn with_buf(mut cnts: Vec<u32>) -> Self {
+        cnts.clear();
+        RleEncoder { p: 0, c: 0, cnts }
+    }
+
+    #[inline]
+    pub fn push_slice(&mut self, mask: &[u8]) {
+        let mut p = self.p;
+        let mut c = self.c;
+        let mut blocks = mask.chunks_exact(32);
+        let mut tmp = [0u32; 33];
+        for block in &mut blocks {
+            if block == [p; 32] {
+                c += 32;
+                continue;
+            }
+            // Branchless transition extraction avoids 50/50 mispredictions on
+            // noisy masks while keeping exact raw-byte equality semantics.
+            let mut n = 0usize;
+            for &t in block {
+                let changed = t != p;
+                tmp[n] = c;
+                n += changed as usize;
+                c = if changed { 1 } else { c + 1 };
+                p = t;
+            }
+            self.cnts.extend_from_slice(&tmp[..n]);
+        }
+        for &t in blocks.remainder() {
+            if t != p {
+                self.cnts.push(c);
+                c = 0;
+                p = t;
+            }
+            c += 1;
+        }
+        self.p = p;
+        self.c = c;
+    }
+
+    pub fn finish(mut self) -> Vec<u32> {
+        self.cnts.push(self.c);
+        self.cnts
     }
 }
 
-/// [`decode_counts`] specialized for plain or `\\`-escaped text, so the
-/// plain loop carries no escape test.
-fn decode_counts_as<const ESCAPED: bool>(s: &[u8]) -> Vec<u32> {
-    // Every count takes at least one character, so this never reallocates.
-    let mut cnts: Vec<u32> = Vec::with_capacity(s.len());
+impl Default for RleEncoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Encode raw RLE run counts into COCO compressed ASCII bytes (`rleToString`).
+pub fn encode_counts_to_string(cnts: &[u32], out: &mut Vec<u8>) {
+    #[inline(always)]
+    fn push_delta(mut x: i64, out: &mut Vec<u8>) {
+        // 1-byte delta: -16..=15.
+        if (-16..=15).contains(&x) {
+            out.push(((x & 0x1f) as u8) + 48);
+            return;
+        }
+        // 2-byte delta: -512..=511.
+        if (-512..=511).contains(&x) {
+            out.push((((x & 0x1f) as u8) | 0x20) + 48);
+            out.push((((x >> 5) & 0x1f) as u8) + 48);
+            return;
+        }
+        loop {
+            let mut c = (x & 0x1f) as u8;
+            x >>= 5; // arithmetic shift, matching signed `long` in C
+            let more = if c & 0x10 != 0 { x != -1 } else { x != 0 };
+            if more {
+                c |= 0x20;
+                out.push(c + 48);
+            } else {
+                out.push(c + 48);
+                break;
+            }
+        }
+    }
+
+    out.clear();
+    let m = cnts.len();
+    out.reserve(m.saturating_mul(2));
+    let head = m.min(3);
+    for &cnt in &cnts[..head] {
+        push_delta(cnt as i64, out);
+    }
+    if m <= 3 {
+        return;
+    }
+    let mut prev2 = cnts[1] as i64;
+    let mut prev1 = cnts[2] as i64;
+    for &cnt in &cnts[3..] {
+        let cur = cnt as i64;
+        push_delta(cur - prev2, out);
+        prev2 = prev1;
+        prev1 = cur;
+    }
+}
+
+/// Borrowed view of an [`Rle`]'s geometry for arena-backed IoU without
+/// per-mask `Vec<u32>` allocations.
+#[derive(Clone, Copy)]
+pub struct RleView<'a> {
+    pub h: u32,
+    pub w: u32,
+    pub cnts: &'a [u32],
+}
+
+/// [`Rle::to_bbox`] and [`Rle::area`] in one pass over a run slice.
+///
+/// Tracks `(x, y)` incrementally across runs when `cc` stays within `u32` and
+/// jumps by at most one column, falling back to [`ColumnDivider`] for wider
+/// jumps or wrapping counts. Every integer value matches [`Rle::to_bbox`] and
+/// [`Rle::area`] bit for bit.
+pub fn bbox_and_area_slice(cnts: &[u32], h: u32, w: u32) -> ([f64; 4], u32) {
+    let m = (cnts.len() / 2) * 2;
+    if m == 0 {
+        return ([0.0, 0.0, 0.0, 0.0], 0);
+    }
+    if h == 0 {
+        let mut area: u32 = 0;
+        for pair in cnts[..m].chunks_exact(2) {
+            area = area.wrapping_add(pair[1]);
+        }
+        return ([0.0, 0.0, 1.0, 1.0], area);
+    }
+    let divider = ColumnDivider::new(h);
+    let h64 = u64::from(h);
+    let h2 = h64 * 2;
+    let (mut xs, mut ys) = (w, h);
+    let (mut xe, mut ye) = (0u32, 0u32);
+    let mut cc: u32 = 0;
+    let mut x: u32 = 0;
+    let mut y: u32 = 0;
+    let mut area: u32 = 0;
+    for pair in cnts[..m].chunks_exact(2) {
+        let c0 = pair[0];
+        let c1 = pair[1];
+        let (cc0, wrap0) = cc.overflowing_add(c0);
+        let (x0, y0) = if !wrap0 {
+            let ny = u64::from(y) + u64::from(c0);
+            if ny < h64 {
+                (x, ny as u32)
+            } else if ny < h2 {
+                (x + 1, (ny - h64) as u32)
+            } else {
+                divider.split(cc0)
+            }
+        } else {
+            divider.split(cc0)
+        };
+        let (cc1, wrap1) = cc0.overflowing_add(c1);
+        let t1 = cc1.wrapping_sub(1);
+        let (x1, y1, nx, ny) = if !wrap1 && c1 > 0 {
+            let end_y = u64::from(y0) + u64::from(c1);
+            if end_y < h64 {
+                (x0, (end_y - 1) as u32, x0, end_y as u32)
+            } else if end_y == h64 {
+                (x0, h - 1, x0 + 1, 0)
+            } else if end_y < h2 {
+                let ny = (end_y - h64) as u32;
+                (x0 + 1, ny - 1, x0 + 1, ny)
+            } else {
+                let (xe1, ye1) = divider.split(t1);
+                let (nx, ny) = if ye1 + 1 < h {
+                    (xe1, ye1 + 1)
+                } else {
+                    (xe1 + 1, 0)
+                };
+                (xe1, ye1, nx, ny)
+            }
+        } else {
+            let (xe1, ye1) = divider.split(t1);
+            let (nx, ny) = divider.split(cc1);
+            (xe1, ye1, nx, ny)
+        };
+        cc = cc1;
+        x = nx;
+        y = ny;
+        area = area.wrapping_add(c1);
+        if x0 < x1 {
+            ys = 0;
+            ye = h - 1;
+        }
+        xs = xs.min(x0).min(x1);
+        xe = xe.max(x0).max(x1);
+        ys = ys.min(y0).min(y1);
+        ye = ye.max(y0).max(y1);
+    }
+    (
+        [
+            xs as f64,
+            ys as f64,
+            (xe.wrapping_sub(xs).wrapping_add(1)) as f64,
+            (ye.wrapping_sub(ys).wrapping_add(1)) as f64,
+        ],
+        area,
+    )
+}
+
+/// Decode `counts` from JSON string bytes into `out`, returning the slice
+/// bounds `(start, end)` appended to `out`.
+pub fn decode_json_counts_into(text: &[u8], escaped: bool, out: &mut Vec<u32>) -> (usize, usize) {
+    let start = out.len();
+    out.reserve(text.len());
+    if escaped {
+        decode_counts_into::<true>(text, out);
+    } else {
+        decode_counts_into::<false>(text, out);
+    }
+    (start, out.len())
+}
+
+/// The `rleFrString` decoder shared by [`Rle::from_str`] and
+/// [`Rle::from_json_counts`].
+fn decode_counts(s: &[u8], escaped: bool) -> Vec<u32> {
+    let mut cnts = Vec::with_capacity(s.len());
+    if escaped {
+        decode_counts_into::<true>(s, &mut cnts);
+    } else {
+        decode_counts_into::<false>(s, &mut cnts);
+    }
+    cnts
+}
+
+/// [`decode_counts`] appending into `cnts`, specialized for plain or
+/// `\\`-escaped text with 1-byte and 2-byte fast paths.
+fn decode_counts_into<const ESCAPED: bool>(s: &[u8], cnts: &mut Vec<u32>) {
+    let base = cnts.len();
+    let len = s.len();
     let mut p = 0usize;
-    while p < s.len() {
-        // Small signed deltas fit in one character (ASCII 48..79).
-        // They never contain the JSON backslash escape. Sign-extend the
-        // five bits and add the same previous run as the general decoder.
-        let digit = s[p].wrapping_sub(48);
-        if digit < 32 {
-            let delta = i32::from(digit ^ 16) - 16;
-            let n = cnts.len();
-            let previous = if n > 2 { cnts[n - 2] } else { 0 };
-            cnts.push(previous.wrapping_add_signed(delta));
+    let mut prev2: i64 = 0;
+    let mut prev1: i64 = 0;
+    while p < len {
+        // 1-byte delta: `c = s[p] - 48` has bit 0x20 clear (0..31). Because
+        // `b'\\' - 48 = 44 = 0x2c` has bit 0x20 set, a byte with `(c & 0x20) == 0`
+        // can never be a backslash even when `ESCAPED` is true.
+        let b0 = s[p];
+        let c0 = b0.wrapping_sub(48);
+        if (c0 & 0x20) == 0 {
+            let mut x = (((c0 as i8) << 3) >> 3) as i64;
+            if cnts.len() - base > 2 {
+                x += prev2;
+            }
+            let v = x as u32;
+            prev2 = prev1;
+            prev1 = v as i64;
+            cnts.push(v);
             p += 1;
             continue;
+        }
+        // 2-byte fast path when neither byte is a backslash escape.
+        if (!ESCAPED || b0 != b'\\') && p + 1 < len {
+            let c1 = s[p + 1].wrapping_sub(48);
+            if (c1 & 0x20) == 0 {
+                let lo = (c0 & 0x1f) as i64;
+                let hi = ((((c1 as i8) << 3) >> 3) as i64) << 5;
+                let mut x = lo | hi;
+                if cnts.len() - base > 2 {
+                    x += prev2;
+                }
+                let v = x as u32;
+                prev2 = prev1;
+                prev1 = v as i64;
+                cnts.push(v);
+                p += 2;
+                continue;
+            }
         }
         let mut x: i64 = 0;
         let mut k = 0u32;
         let mut more = true;
-        while more && p < s.len() {
+        while more && p < len {
             if ESCAPED && s[p] == b'\\' {
                 p += 1;
             }
@@ -400,13 +585,14 @@ fn decode_counts_as<const ESCAPED: bool>(s: &[u8]) -> Vec<u32> {
                 }
             }
         }
-        let m = cnts.len();
-        if m > 2 {
-            x += cnts[m - 2] as i64;
+        if cnts.len() - base > 2 {
+            x += prev2;
         }
-        cnts.push(x as u32);
+        let v = x as u32;
+        prev2 = prev1;
+        prev1 = v as i64;
+        cnts.push(v);
     }
-    cnts
 }
 
 /// `rleMerge`: union (`intersect == false`) or intersection of `n` masks.
@@ -774,97 +960,172 @@ pub fn rle_iou_refs(dt: &[&Rle], gt: &[&Rle], iscrowd: &[u8], out: &mut [f64]) {
 /// `min_thr <= 0.0` disables it. That is not an optimisation switch: with a
 /// threshold of zero the matcher no longer skips low values, it ranks them, and
 /// substituting `0.0` for a true `0.37` would change which ground truth wins.
-pub fn rle_iou_refs_above(dt: &[&Rle], gt: &[&Rle], iscrowd: &[u8], min_thr: f64, out: &mut [f64]) {
+#[derive(Default)]
+struct RleIouScratch {
+    db: Vec<[f64; 4]>,
+    da_u32: Vec<u32>,
+    da: Vec<f64>,
+    gb: Vec<[f64; 4]>,
+    ga: Vec<f64>,
+}
+
+std::thread_local! {
+    static RLE_IOU_SCRATCH: std::cell::RefCell<RleIouScratch> =
+        std::cell::RefCell::new(RleIouScratch::default());
+}
+
+/// [`rle_iou_refs_above`] over borrowed [`RleView`] slices, reusing per-thread
+/// scratch and gating mask merges with a fused positive box-overlap check.
+pub fn rle_iou_views_above(
+    dt: &[RleView<'_>],
+    gt: &[RleView<'_>],
+    iscrowd: &[u8],
+    min_thr: f64,
+    out: &mut [f64],
+) {
     let n = gt.len();
-    // Boxes and areas come from the same pass over each mask's runs.
-    let (db, da): (Vec<[f64; 4]>, Vec<f64>) = dt
-        .iter()
-        .map(|r| {
-            let (bbox, area) = r.bbox_and_area();
-            (bbox, area as f64)
-        })
-        .unzip();
-    let (gb, ga): (Vec<[f64; 4]>, Vec<f64>) = gt
-        .iter()
-        .map(|r| {
-            let (bbox, area) = r.bbox_and_area();
-            (bbox, area as f64)
-        })
-        .unzip();
-    bb_iou(&db, &gb, iscrowd, out);
+    if dt.is_empty() || n == 0 {
+        return;
+    }
+    RLE_IOU_SCRATCH.with(|cell| {
+        let mut sc = cell.borrow_mut();
+        sc.db.clear();
+        sc.da_u32.clear();
+        sc.da.clear();
+        sc.db.reserve(dt.len());
+        sc.da_u32.reserve(dt.len());
+        sc.da.reserve(dt.len());
+        for r in dt {
+            let (bbox, area) = bbox_and_area_slice(r.cnts, r.h, r.w);
+            sc.db.push(bbox);
+            sc.da_u32.push(area);
+            sc.da.push(area as f64);
+        }
+        sc.gb.clear();
+        sc.ga.clear();
+        sc.gb.reserve(n);
+        sc.ga.reserve(n);
+        for r in gt {
+            let (bbox, area) = bbox_and_area_slice(r.cnts, r.h, r.w);
+            sc.gb.push(bbox);
+            sc.ga.push(area as f64);
+        }
 
-    let bound_on = min_thr > 0.0;
+        let bound_on = min_thr > 0.0;
+        let db = &sc.db;
+        let da_u32 = &sc.da_u32;
+        let da = &sc.da;
+        let gb = &sc.gb;
+        let ga = &sc.ga;
 
-    for g in 0..n {
-        let crowd = iscrowd.get(g).is_some_and(|&c| c != 0);
-        for (d, d_rle) in dt.iter().enumerate() {
-            let idx = d * n + g;
-            if out[idx] <= 0.0 {
-                continue;
-            }
-            let g_rle = &gt[g];
-            if d_rle.h != g_rle.h || d_rle.w != g_rle.w {
-                out[idx] = -1.0;
-                continue;
-            }
-            if d_rle.cnts.is_empty() || g_rle.cnts.is_empty() {
-                out[idx] = 0.0;
-                continue;
-            }
-            if bound_on {
-                let (a, b) = (da[d], ga[g]);
-                let x1 = db[d][0].max(gb[g][0]);
-                let y1 = db[d][1].max(gb[g][1]);
-                let x2 = (db[d][0] + db[d][2]).min(gb[g][0] + gb[g][2]);
-                let y2 = (db[d][1] + db[d][3]).min(gb[g][1] + gb[g][3]);
-                let box_inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
-                let m = a.min(b).min(box_inter);
-                let denom = if crowd { a } else { a + b - m };
-                if denom > 0.0 && m / denom < min_thr {
+        for g in 0..n {
+            let crowd = iscrowd.get(g).is_some_and(|&c| c != 0);
+            let g_rle = gt[g];
+            let gbox = gb[g];
+            let gx1 = gbox[0];
+            let gy1 = gbox[1];
+            let gx2 = gbox[2] + gx1;
+            let gy2 = gbox[3] + gy1;
+            let g_box_area = gbox[2] * gbox[3];
+            let g_area = ga[g];
+            for (d, d_rle) in dt.iter().enumerate() {
+                let idx = d * n + g;
+                let dbox = db[d];
+                let bw = f64::min(dbox[2] + dbox[0], gx2) - f64::max(dbox[0], gx1);
+                let bh = f64::min(dbox[3] + dbox[1], gy2) - f64::max(dbox[1], gy1);
+                if bw <= 0.0 || bh <= 0.0 {
                     out[idx] = 0.0;
                     continue;
                 }
-            }
-            let (mut ca, mut cb) = (d_rle.cnts[0], g_rle.cnts[0]);
-            let (ka, kb) = (d_rle.cnts.len(), g_rle.cnts.len());
-            let (mut va, mut vb) = (false, false);
-            let (mut a, mut b) = (1usize, 1usize);
-            let (mut i, mut u): (u32, u32) = (0, 0);
-            let mut ct: u32 = 1;
-            while ct > 0 {
-                let c = ca.min(cb);
-                if va || vb {
-                    u = u.wrapping_add(c);
-                    if va && vb {
-                        i = i.wrapping_add(c);
+                let box_inter = bw * bh;
+                let d_box_area = dbox[2] * dbox[3];
+                let box_u = if crowd {
+                    d_box_area
+                } else {
+                    d_box_area + g_box_area - box_inter
+                };
+                if !(box_inter / box_u > 0.0) {
+                    out[idx] = 0.0;
+                    continue;
+                }
+                if d_rle.h != g_rle.h || d_rle.w != g_rle.w {
+                    out[idx] = -1.0;
+                    continue;
+                }
+                if d_rle.cnts.is_empty() || g_rle.cnts.is_empty() {
+                    out[idx] = 0.0;
+                    continue;
+                }
+                if bound_on {
+                    let a = da[d];
+                    let m = a.min(g_area).min(box_inter);
+                    let denom = if crowd { a } else { a + g_area - m };
+                    if denom > 0.0 && m / denom < min_thr {
+                        out[idx] = 0.0;
+                        continue;
                     }
                 }
-                ct = 0;
-                ca -= c;
-                if ca == 0 && a < ka {
-                    ca = d_rle.cnts[a];
-                    a += 1;
-                    va = !va;
+                let d_cnts = d_rle.cnts;
+                let g_cnts = g_rle.cnts;
+                let (mut ca, mut cb) = (d_cnts[0], g_cnts[0]);
+                let (ka, kb) = (d_cnts.len(), g_cnts.len());
+                let (mut va, mut vb) = (false, false);
+                let (mut a, mut b) = (1usize, 1usize);
+                let (mut i, mut u): (u32, u32) = (0, 0);
+                let mut ct: u32 = 1;
+                while ct > 0 {
+                    let c = ca.min(cb);
+                    if va || vb {
+                        u = u.wrapping_add(c);
+                        if va && vb {
+                            i = i.wrapping_add(c);
+                        }
+                    }
+                    ct = 0;
+                    ca -= c;
+                    if ca == 0 && a < ka {
+                        ca = d_cnts[a];
+                        a += 1;
+                        va = !va;
+                    }
+                    ct = ct.wrapping_add(ca);
+                    cb -= c;
+                    if cb == 0 && b < kb {
+                        cb = g_cnts[b];
+                        b += 1;
+                        vb = !vb;
+                    }
+                    ct = ct.wrapping_add(cb);
                 }
-                ct = ct.wrapping_add(ca);
-                cb -= c;
-                if cb == 0 && b < kb {
-                    cb = g_rle.cnts[b];
-                    b += 1;
-                    vb = !vb;
+                if i == 0 {
+                    u = 1;
+                } else if crowd {
+                    u = da_u32[d];
                 }
-                ct = ct.wrapping_add(cb);
+                out[idx] = i as f64 / u as f64;
             }
-            // Crowd ground truth: score against the detection's own area so a
-            // detection may match any sub-region of the crowd.
-            if i == 0 {
-                u = 1;
-            } else if crowd {
-                u = d_rle.area();
-            }
-            out[idx] = i as f64 / u as f64;
         }
-    }
+    });
+}
+
+pub fn rle_iou_refs_above(dt: &[&Rle], gt: &[&Rle], iscrowd: &[u8], min_thr: f64, out: &mut [f64]) {
+    let dv: Vec<RleView<'_>> = dt
+        .iter()
+        .map(|r| RleView {
+            h: r.h,
+            w: r.w,
+            cnts: &r.cnts,
+        })
+        .collect();
+    let gv: Vec<RleView<'_>> = gt
+        .iter()
+        .map(|r| RleView {
+            h: r.h,
+            w: r.w,
+            cnts: &r.cnts,
+        })
+        .collect();
+    rle_iou_views_above(&dv, &gv, iscrowd, min_thr, out);
 }
 
 /// `rleFrPoly`: rasterise one polygon (flat `[x0, y0, x1, y1, ...]`).
@@ -929,8 +1190,8 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
     let mut previous: Option<(i32, i32)> = None;
     // Keep the points where the trace crosses a column boundary, downsampled
     // back to pixel coordinates.
-    let mut point = |u: i32, v: i32| {
-        if let Some((pu, pv)) = previous {
+    let mut point = |previous: &mut Option<(i32, i32)>, u: i32, v: i32| {
+        if let Some((pu, pv)) = *previous {
             if u != pu {
                 let column = if u < pu { u } else { u.wrapping_sub(1) };
                 if column.rem_euclid(5) == 2 {
@@ -951,7 +1212,7 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
                 }
             }
         }
-        previous = Some((u, v));
+        *previous = Some((u, v));
     };
 
     // Walk each edge with a Bresenham-ish trace. `s` is deliberately left to
@@ -969,21 +1230,74 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
         }
         if dx >= dy {
             let s = (ye - ys) as f64 / dx as f64;
-            for d in 0..=dx {
-                let t = if flip { dx - d } else { d };
-                point(
-                    t.wrapping_add(xs),
-                    c_i32(polygon_mul_add(s, t as f64, ys as f64) + 0.5),
-                );
+            let eval_v = |t: i32| c_i32(polygon_mul_add(s, t as f64, ys as f64) + 0.5);
+            if dx <= 5 || xs.checked_add(dx).is_none() {
+                if !flip {
+                    for t in 0..=dx {
+                        point(&mut previous, t.wrapping_add(xs), eval_v(t));
+                    }
+                } else {
+                    for t in (0..=dx).rev() {
+                        point(&mut previous, t.wrapping_add(xs), eval_v(t));
+                    }
+                }
+            } else if !flip {
+                // `u = xs + t` steps by +1 without wrapping `i32`, so only
+                // consecutive pairs `(5k + 2, 5k + 3)` satisfy `column.rem_euclid(5) == 2`.
+                point(&mut previous, xs, eval_v(0));
+                let rem = xs.rem_euclid(5);
+                let mut t = i64::from((2 - rem).rem_euclid(5));
+                let dx64 = i64::from(dx);
+                while t < dx64 {
+                    let ti = t as i32;
+                    let u_prev = xs + ti;
+                    previous = Some((u_prev, eval_v(ti)));
+                    point(&mut previous, u_prev + 1, eval_v(ti + 1));
+                    t += 5;
+                }
+                previous = Some((xs + dx, eval_v(dx)));
+            } else {
+                // `u = xs + t` steps by -1 without wrapping `i32`, so only
+                // consecutive pairs `(5k + 3, 5k + 2)` satisfy `column.rem_euclid(5) == 2`.
+                point(&mut previous, xs + dx, eval_v(dx));
+                let rem = (xs + dx).rem_euclid(5);
+                let mut t = i64::from(dx) - i64::from((rem - 3).rem_euclid(5));
+                while t > 0 {
+                    let ti = t as i32;
+                    let u_prev = xs + ti;
+                    previous = Some((u_prev, eval_v(ti)));
+                    point(&mut previous, u_prev - 1, eval_v(ti - 1));
+                    t -= 5;
+                }
+                previous = Some((xs, eval_v(0)));
             }
+        } else if xs == xe && dy > 0 {
+            // Exact vertical edge (`dx == 0, dy > 0`): `s == 0.0`, so `u` is
+            // constant across all `t in 0..=dy`. Evaluate with the exact same
+            // `+ 0.5` truncation (which shifts negative `xs` toward zero!).
+            let u = c_i32(polygon_mul_add(0.0, 0.0, xs as f64) + 0.5);
+            let v_start = if flip { dy.wrapping_add(ys) } else { ys };
+            let v_end = if flip { ys } else { dy.wrapping_add(ys) };
+            point(&mut previous, u, v_start);
+            previous = Some((u, v_end));
         } else {
             let s = (xe - xs) as f64 / dy as f64;
-            for d in 0..=dy {
-                let t = if flip { dy - d } else { d };
-                point(
-                    c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5),
-                    t.wrapping_add(ys),
-                );
+            if !flip {
+                for t in 0..=dy {
+                    point(
+                        &mut previous,
+                        c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5),
+                        t.wrapping_add(ys),
+                    );
+                }
+            } else {
+                for t in (0..=dy).rev() {
+                    point(
+                        &mut previous,
+                        c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5),
+                        t.wrapping_add(ys),
+                    );
+                }
             }
         }
     }
@@ -2079,6 +2393,327 @@ mod tests {
                 .iter()
                 .zip(&borrowed)
                 .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+
+    #[test]
+    fn streaming_encoder_and_fast_to_string_match_reference() {
+        let boundary_cnts: Vec<u32> = vec![
+            0, 1000, 1000, 983, 984, 1015, 1016, 487, 488, 1511, 1512, 0, 50000, 1, 1, 1, 1,
+        ];
+        let mut fast_str = Vec::new();
+        encode_counts_to_string(&boundary_cnts, &mut fast_str);
+        let mut ref_str = Vec::new();
+        for i in 0..boundary_cnts.len() {
+            let mut x = boundary_cnts[i] as i64;
+            if i > 2 {
+                x -= boundary_cnts[i - 2] as i64;
+            }
+            let mut more = true;
+            while more {
+                let mut c = (x & 0x1f) as u8;
+                x >>= 5;
+                more = if c & 0x10 != 0 { x != -1 } else { x != 0 };
+                if more {
+                    c |= 0x20;
+                }
+                ref_str.push(c + 48);
+            }
+        }
+        assert_eq!(fast_str, ref_str);
+        assert_eq!(decode_counts(&fast_str, false), boundary_cnts);
+
+        let mut escaped = Vec::new();
+        for &b in &fast_str {
+            if b == b'\\' {
+                escaped.push(b'\\');
+            }
+            escaped.push(b);
+        }
+        let mut arena = Vec::new();
+        let (a, b) = decode_json_counts_into(&escaped, true, &mut arena);
+        assert_eq!(&arena[a..b], &boundary_cnts[..]);
+
+        let mut seed = 12345u64;
+        let mut mask = vec![0u8; 4097];
+        for (i, slot) in mask.iter_mut().enumerate() {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *slot = if i % 97 < 40 {
+                0
+            } else if i % 13 == 0 {
+                2
+            } else {
+                ((seed >> 63) & 1) as u8
+            };
+        }
+        let whole = Rle::encode(&mask, 1, mask.len() as u32);
+        for chunk_sz in [1, 7, 31, 32, 33, 128, 1000] {
+            let mut enc = RleEncoder::new();
+            for chunk in mask.chunks(chunk_sz) {
+                enc.push_slice(chunk);
+            }
+            assert_eq!(enc.finish(), whole.cnts, "chunk_sz={chunk_sz}");
+        }
+
+        // Negative-coordinate vertical edges must shift toward zero identically.
+        for poly in [
+            vec![-2.0, -3.0, -2.0, 12.0, 10.0, 12.0, 10.0, -3.0],
+            vec![-0.4, 1.0, -0.4, 20.0, 8.0, 20.0, 8.0, 1.0],
+            vec![0.0, 0.0, 0.0, 15.0, 15.0, 15.0, 15.0, 0.0],
+        ] {
+            assert_eq!(rle_fr_poly(&poly, 24, 24), rle_fr_poly_reference(&poly, 24, 24));
+        }
+    }
+
+    /// Reference byte-by-byte RLE encoder matching `maskApi.c`'s `rleEncode`.
+    fn encode_reference(mask: &[u8]) -> Vec<u32> {
+        let mut cnts = Vec::new();
+        let mut p = 0u8;
+        let mut c = 0u32;
+        for &b in mask {
+            if b != p {
+                cnts.push(c);
+                c = 0;
+                p = b;
+            }
+            c += 1;
+        }
+        cnts.push(c);
+        cnts
+    }
+
+    /// Reference `rleFrString` decoder (exact `v0.1.18` loop, unescaped input).
+    fn decode_counts_reference(s: &[u8]) -> Vec<u32> {
+        let mut cnts = Vec::new();
+        let mut p = 0usize;
+        while p < s.len() {
+            let mut x: i64 = 0;
+            let mut k: u32 = 0;
+            let mut more = true;
+            while more && p < s.len() {
+                let c = s[p].wrapping_sub(48);
+                let shift = 5 * k;
+                if shift < 64 {
+                    x |= ((c & 0x1f) as i64) << shift;
+                }
+                more = (c & 0x20) != 0;
+                p += 1;
+                k += 1;
+                if !more && (c & 0x10) != 0 {
+                    let shift = 5 * k;
+                    if shift < 64 {
+                        x |= -1i64 << shift;
+                    }
+                }
+            }
+            let n = cnts.len();
+            if n > 2 {
+                x += cnts[n - 2] as i64;
+            }
+            cnts.push(x as u32);
+        }
+        cnts
+    }
+
+    /// Reference exact RLE IoU matching `maskApi.c`'s `rleIou` (box pre-check
+    /// first, then dimension check, then full run intersection/union without
+    /// any `min_thr` upper-bound skip).
+    fn rle_iou_reference(dt: &[Rle], gt: &[Rle], iscrowd: &[u8]) -> Vec<f64> {
+        let (m, n) = (dt.len(), gt.len());
+        let db: Vec<[f64; 4]> = dt.iter().map(Rle::to_bbox).collect();
+        let gb: Vec<[f64; 4]> = gt.iter().map(Rle::to_bbox).collect();
+        let mut out = vec![0.0f64; m * n];
+        bb_iou(&db, &gb, iscrowd, &mut out);
+        for (g, g_rle) in gt.iter().enumerate() {
+            let crowd = iscrowd[g] != 0;
+            for (d, d_rle) in dt.iter().enumerate() {
+                let slot = d * n + g;
+                if out[slot] == 0.0 {
+                    continue;
+                }
+                if d_rle.h != g_rle.h || d_rle.w != g_rle.w {
+                    out[slot] = -1.0;
+                    continue;
+                }
+                let (a, b) = (&d_rle.cnts, &g_rle.cnts);
+                let (mut ka, mut kb) = (0usize, 0usize);
+                let (mut ca, mut cb) = (
+                    a.first().copied().unwrap_or(0),
+                    b.first().copied().unwrap_or(0),
+                );
+                let (mut va, mut vb) = (false, false);
+                let (mut inter, mut union) = (0u64, 0u64);
+                while ka < a.len() && kb < b.len() {
+                    let c = ca.min(cb);
+                    if va && vb {
+                        inter += c as u64;
+                    }
+                    if va || (!crowd && vb) {
+                        union += c as u64;
+                    }
+                    ca -= c;
+                    cb -= c;
+                    if ca == 0 {
+                        ka += 1;
+                        va = !va;
+                        if ka < a.len() {
+                            ca = a[ka];
+                        }
+                    }
+                    if cb == 0 {
+                        kb += 1;
+                        vb = !vb;
+                        if kb < b.len() {
+                            cb = b[kb];
+                        }
+                    }
+                }
+                out[slot] = if union == 0 {
+                    0.0
+                } else {
+                    inter as f64 / union as f64
+                };
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn encoder_decoder_and_rle_iou_match_independent_references() {
+        let mut seed = 0x55aa_1234_9876_fedcu64;
+        let mut next = |m: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+
+        // 1. Encoder vs simple byte-by-byte reference across lengths and values.
+        for len in [0usize, 1, 7, 31, 32, 33, 63, 64, 65, 257, 1024] {
+            let mask: Vec<u8> = (0..len)
+                .map(|_| match next(6) {
+                    0..=2 => 0,
+                    3 => 1,
+                    4 => 2,
+                    _ => 255,
+                })
+                .collect();
+            let expected = encode_reference(&mask);
+            assert_eq!(Rle::encode(&mask, 1, len as u32).cnts, expected);
+            let mut enc = RleEncoder::new();
+            for chunk in mask.chunks(19) {
+                enc.push_slice(chunk);
+            }
+            assert_eq!(enc.finish(), expected);
+        }
+
+        // 2. Decoder vs reference on arbitrary bytes 0..=255, truncated
+        // mid-value strings, and escaped `\\` sequences.
+        for _ in 0..400 {
+            let len = next(80) as usize;
+            let raw: Vec<u8> = (0..len)
+                .map(|_| {
+                    if next(4) == 0 {
+                        next(256) as u8
+                    } else {
+                        (48 + next(64)) as u8
+                    }
+                })
+                .collect();
+            let expected = decode_counts_reference(&raw);
+            assert_eq!(decode_counts(&raw, false), expected);
+
+            let mut escaped = Vec::with_capacity(raw.len() * 2);
+            for &b in &raw {
+                if b == b'\\' {
+                    escaped.push(b'\\');
+                }
+                escaped.push(b);
+            }
+            let mut arena = Vec::new();
+            let (a, b) = decode_json_counts_into(&escaped, true, &mut arena);
+            assert_eq!(&arena[a..b], &expected[..]);
+        }
+
+        // 3. rle_iou_views_above vs independent exact reference on crowds,
+        // mismatched sizes, empty cnts, and multiple floors.
+        let mut dts = Vec::new();
+        let mut gts = Vec::new();
+        let (h, w) = (24u32, 24u32);
+        for i in 0..20 {
+            let mut m = vec![0u8; (h * w) as usize];
+            if i != 0 {
+                let x0 = next(16) as usize;
+                let y0 = next(16) as usize;
+                let bw = 1 + next(8) as usize;
+                let bh = 1 + next(8) as usize;
+                for x in x0..(x0 + bw).min(w as usize) {
+                    for y in y0..(y0 + bh).min(h as usize) {
+                        m[x * h as usize + y] = 1;
+                    }
+                }
+            }
+            dts.push(Rle::encode(&m, h, w));
+        }
+        // Include empty cnts and both empty and non-empty mismatched dimensions.
+        dts.push(Rle::new(h, w, Vec::new()));
+        dts.push(Rle::new(h + 1, w, vec![0]));
+        dts.push(rle_fr_bbox(&[0.0, 0.0, 12.0, 12.0], h + 1, w));
+        for i in 0..20 {
+            let mut m = vec![0u8; (h * w) as usize];
+            if i != 0 {
+                let x0 = next(16) as usize;
+                let y0 = next(16) as usize;
+                let bw = 1 + next(8) as usize;
+                let bh = 1 + next(8) as usize;
+                for x in x0..(x0 + bw).min(w as usize) {
+                    for y in y0..(y0 + bh).min(h as usize) {
+                        m[x * h as usize + y] = 1;
+                    }
+                }
+            }
+            gts.push(Rle::encode(&m, h, w));
+        }
+        gts.push(Rle::new(h, w, Vec::new()));
+        gts.push(Rle::new(h, w + 1, vec![0]));
+        gts.push(rle_fr_bbox(&[0.0, 0.0, 12.0, 12.0], h, w + 1));
+        let iscrowd: Vec<u8> = (0..gts.len()).map(|i| (i % 4 == 0) as u8).collect();
+        let exact = rle_iou_reference(&dts, &gts, &iscrowd);
+        let dv: Vec<RleView<'_>> = dts
+            .iter()
+            .map(|r| RleView {
+                h: r.h,
+                w: r.w,
+                cnts: &r.cnts,
+            })
+            .collect();
+        let gv: Vec<RleView<'_>> = gts
+            .iter()
+            .map(|r| RleView {
+                h: r.h,
+                w: r.w,
+                cnts: &r.cnts,
+            })
+            .collect();
+        for floor in [0.0, 0.05, 0.5, 1.0] {
+            let mut out = vec![0.0f64; dts.len() * gts.len()];
+            rle_iou_views_above(&dv, &gv, &iscrowd, floor, &mut out);
+            for (idx, (&actual, &ref_v)) in out.iter().zip(&exact).enumerate() {
+                if floor == 0.0 || ref_v >= floor {
+                    assert_eq!(
+                        actual.to_bits(),
+                        ref_v.to_bits(),
+                        "floor={floor} idx={idx}: {actual} vs {ref_v}"
+                    );
+                } else {
+                    assert!(
+                        actual < floor,
+                        "floor={floor} idx={idx}: {actual} >= {floor} while exact={ref_v}"
+                    );
+                }
+            }
         }
     }
 }

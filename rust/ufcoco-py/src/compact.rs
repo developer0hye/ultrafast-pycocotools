@@ -13,7 +13,7 @@ use std::time::Instant;
 use ufcoco_core::eval::{GeomStore, Instances, IouType, MaskRef};
 use ufcoco_core::rle;
 
-use super::{ExtractTimings, GroupSet, IdMap, RawSegm, CHUNK};
+use super::{ExtractTimings, GroupSet, IdMap, RawSegm, SlotMap, CHUNK};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -53,6 +53,7 @@ impl<'de> Deserialize<'de> for BboxNumber {
     }
 }
 
+// Keep `parse_record_fast` in sync whenever a field or type here changes.
 #[derive(Deserialize)]
 struct Record<'a> {
     #[serde(default, deserialize_with = "field_present")]
@@ -146,10 +147,21 @@ fn span_range((offset, length): (u32, u32)) -> Option<std::ops::Range<usize>> {
     ((offset, length) != NO_SPAN).then(|| offset as usize..offset as usize + length as usize)
 }
 
-/// `(offset, length)` of a row's `segmentation` value in the snapshot, or
-/// [`NO_SEGMENTATION`] when the field is absent or null.
+/// `(offset, length_and_kind)` of a row's `segmentation` value in the snapshot,
+/// or [`NO_SEGMENTATION`] when the field is absent or null.
+///
+/// The top two bits of the second word encode whether the loader already
+/// validated a plain compressed RLE object and recorded its inner `counts`
+/// slice directly:
+/// - `SEGM_KIND_GENERIC`: full JSON `segmentation` span, parsed in `span_masks`.
+/// - `SEGM_KIND_RLE_PLAIN`: inner `counts` string, no escapes.
+/// - `SEGM_KIND_RLE_ESCAPED`: inner `counts` string, `\\` escapes only.
 type SegmSpan = (u32, u32);
 const NO_SEGMENTATION: SegmSpan = (u32::MAX, 0);
+const SEGM_LEN_MASK: u32 = (1 << 30) - 1;
+const SEGM_KIND_GENERIC: u32 = 0 << 30;
+const SEGM_KIND_RLE_PLAIN: u32 = 1 << 30;
+const SEGM_KIND_RLE_ESCAPED: u32 = 2 << 30;
 
 type Columns = (
     Vec<Row>,
@@ -196,7 +208,13 @@ struct ColumnBuilder {
     boxes: Vec<[f64; 4]>,
     pose: Vec<PoseRanges>,
     segm: Vec<SegmSpan>,
-    ids: HashSet<i64>,
+    /// Tracks GT ID uniqueness: stays empty while IDs arrive strictly
+    /// increasing (the common COCO case) and populates lazily otherwise.
+    ids: HashSet<i64, std::hash::BuildHasherDefault<super::IdHasher>>,
+    min_id: i64,
+    max_id: i64,
+    has_id: bool,
+    id_set_active: bool,
 }
 
 impl ColumnBuilder {
@@ -211,8 +229,46 @@ impl ColumnBuilder {
             boxes: Vec::new(),
             pose: Vec::new(),
             segm: Vec::new(),
-            ids: HashSet::new(),
+            ids: HashSet::default(),
+            min_id: i64::MAX,
+            max_id: i64::MIN,
+            has_id: false,
+            id_set_active: false,
         }
+    }
+
+    #[inline]
+    fn record_gt_id(&mut self, id: i64) -> Result<(), &'static str> {
+        if !self.id_set_active {
+            if !self.has_id {
+                self.min_id = id;
+                self.max_id = id;
+                self.has_id = true;
+                return Ok(());
+            }
+            if id > self.max_id {
+                self.max_id = id;
+                return Ok(());
+            }
+            // Non-increasing ID: populate the hash set from prior GT rows once.
+            if let Some(gts) = &self.ground_truth {
+                self.ids.reserve(gts.len() + 16);
+                for gt in gts {
+                    self.ids.insert(gt.id);
+                }
+            }
+            self.id_set_active = true;
+        }
+        if id < self.min_id {
+            self.min_id = id;
+        }
+        if id > self.max_id {
+            self.max_id = id;
+        }
+        if !self.ids.insert(id) {
+            return Err("duplicate GT ids require dictionary indexing");
+        }
+        Ok(())
     }
 
     fn push(&mut self, record: Record<'_>) -> Result<(), &'static str> {
@@ -222,11 +278,10 @@ impl ColumnBuilder {
         let id = if self.results {
             self.rows.len() as i64 + 1
         } else {
-            record.id.ok_or("missing GT id")?
+            let id = record.id.ok_or("missing GT id")?;
+            self.record_gt_id(id)?;
+            id
         };
-        if !self.results && !self.ids.insert(id) {
-            return Err("duplicate GT ids require dictionary indexing");
-        }
         if record.keypoints.is_some() || record.num_keypoints.is_some() {
             if !self.segm_spans {
                 return Err("pose files of 4 GiB or more require dictionary loading");
@@ -247,12 +302,14 @@ impl ColumnBuilder {
             self.pose.push(PoseRanges::default());
         }
         if let (true, Some(value)) = (self.segm_spans, record.segmentation) {
-            // Offsets fit: the caller enables spans only below 4 GiB.
             let text = value.get();
+            if text.len() > SEGM_LEN_MASK as usize {
+                return Err("segmentation span exceeds 1 GiB");
+            }
             self.segm.resize(self.rows.len(), NO_SEGMENTATION);
             self.segm.push((
                 (text.as_ptr() as usize - self.base) as u32,
-                text.len() as u32,
+                text.len() as u32 | SEGM_KIND_GENERIC,
             ));
         } else if !self.segm.is_empty() {
             self.segm.push(NO_SEGMENTATION);
@@ -275,6 +332,47 @@ impl ColumnBuilder {
             record.category_id,
             record.score.unwrap_or(0.0),
         );
+        if let Some(fields) = &mut self.ground_truth {
+            fields.push(GroundTruth { id, area, crowd });
+        }
+        Ok(())
+    }
+
+    fn push_fast(&mut self, record: FastRecord) -> Result<(), &'static str> {
+        let id = if self.results {
+            self.rows.len() as i64 + 1
+        } else {
+            let id = record.id.ok_or("missing GT id")?;
+            self.record_gt_id(id)?;
+            id
+        };
+        if record.pose_points != NO_SPAN || record.pose_count != NO_SPAN {
+            if !self.segm_spans {
+                return Err("pose files of 4 GiB or more require dictionary loading");
+            }
+            self.pose.resize_with(self.rows.len(), PoseRanges::default);
+            self.pose.push(PoseRanges {
+                points: record.pose_points,
+                count: record.pose_count,
+            });
+        } else if !self.pose.is_empty() {
+            self.pose.push(PoseRanges::default());
+        }
+        if self.segm_spans && record.segm != NO_SEGMENTATION {
+            self.segm.resize(self.rows.len(), NO_SEGMENTATION);
+            self.segm.push(record.segm);
+        } else if !self.segm.is_empty() {
+            self.segm.push(NO_SEGMENTATION);
+        }
+        let bbox = record.bbox;
+        let area = if self.results {
+            bbox[2] * bbox[3]
+        } else {
+            record.area.unwrap_or(bbox[2] * bbox[3])
+        };
+        let crowd = !self.results && record.crowd;
+        self.boxes.push(bbox);
+        self.push_row(record.image_id, record.category_id, record.score);
         if let Some(fields) = &mut self.ground_truth {
             fields.push(GroundTruth { id, area, crowd });
         }
@@ -315,6 +413,9 @@ impl ColumnBuilder {
         if let Some(ids) = &mut self.wide {
             ids.reserve(records);
         }
+        if let Some(gt) = &mut self.ground_truth {
+            gt.reserve(records);
+        }
         if !self.pose.is_empty() {
             self.pose.reserve(records);
         }
@@ -345,62 +446,685 @@ impl ColumnBuilder {
     }
 }
 
+/// Record parsed by [`parse_record_fast`] without allocating.
+struct FastRecord {
+    id: Option<i64>,
+    image_id: i64,
+    category_id: i64,
+    bbox: [f64; 4],
+    area: Option<f64>,
+    score: f64,
+    crowd: bool,
+    segm: SegmSpan,
+    pose_points: (u32, u32),
+    pose_count: (u32, u32),
+}
+
+#[inline(always)]
 fn is_json_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\n' | b'\r' | b'\t')
 }
 
+#[inline(always)]
 fn skip_whitespace(raw: &[u8], mut position: usize) -> usize {
-    while raw.get(position).copied().is_some_and(is_json_whitespace) {
+    let len = raw.len();
+    while position < len && is_json_whitespace(raw[position]) {
         position += 1;
     }
     position
 }
 
-/// Result files at least this large are parsed in parallel chunks.
-const PARALLEL_RESULTS_BYTES: usize = 1 << 22;
-
-/// Parse a top-level result array in parallel, or `None` to use the
-/// sequential parser.
-///
-/// The array is split at candidate record starts: `{` after `}`, `,` and
-/// whitespace. A candidate may lie inside a string, so each chunk is parsed
-/// record by record with the ordinary `Record` deserializer and accepted only
-/// if its last record ends exactly at the next chunk's start. The first chunk
-/// starts at the real first record, so by induction every accepted start is a
-/// real record boundary and the records are exactly those of the sequential
-/// parse, in order. Anything else (a misaligned or failing chunk, trailing
-/// data, a non-object element) returns `None`, and the sequential parser
-/// decides, including its error.
-fn parallel_results(raw: &[u8], segm_spans: bool) -> Option<Columns> {
-    let threads = rayon::current_num_threads();
-    if raw.len() < PARALLEL_RESULTS_BYTES || threads < 2 {
+/// Strict JSON `i64` parser (rejects floats, leading zeros, `-0`, and overflow).
+#[inline]
+fn parse_i64_fast(raw: &[u8], mut p: usize) -> Option<(i64, usize)> {
+    let len = raw.len();
+    if p >= len {
         return None;
     }
+    let neg = raw[p] == b'-';
+    if neg {
+        p += 1;
+        if p >= len {
+            return None;
+        }
+    }
+    let b0 = raw[p];
+    if !b0.is_ascii_digit() {
+        return None;
+    }
+    if b0 == b'0' {
+        p += 1;
+        if neg {
+            return None;
+        }
+        if p < len && matches!(raw[p], b'0'..=b'9' | b'.' | b'e' | b'E') {
+            return None;
+        }
+        return Some((0, p));
+    }
+    let mut val: u64 = u64::from(b0 - b'0');
+    let mut digits = 1usize;
+    p += 1;
+    while p < len {
+        let d = raw[p].wrapping_sub(b'0');
+        if d < 10 {
+            digits += 1;
+            if digits > 19 {
+                return None;
+            }
+            val = val.checked_mul(10)?.checked_add(u64::from(d))?;
+            p += 1;
+        } else if matches!(raw[p], b'.' | b'e' | b'E') {
+            return None;
+        } else {
+            break;
+        }
+    }
+    let signed = if neg {
+        if val > (i64::MAX as u64) + 1 {
+            return None;
+        }
+        (0u64.wrapping_sub(val)) as i64
+    } else {
+        i64::try_from(val).ok()?
+    };
+    Some((signed, p))
+}
+
+/// Scan an RLE JSON string starting at its opening `"` using an 8-byte SWAR
+/// loop. Accepts printable ASCII bytes and `\\` escape pairs only; returns
+/// `(inner_start, inner_len, escaped, next_pos_after_quote)` or `None`.
+#[inline]
+fn scan_rle_string_swar(raw: &[u8], quote_pos: usize) -> Option<(usize, usize, bool, usize)> {
+    let len = raw.len();
+    if raw.get(quote_pos) != Some(&b'"') {
+        return None;
+    }
+    let start = quote_pos + 1;
+    let mut i = start;
+    let mut escaped = false;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const SPACE_SPLAT: u64 = 0x20 * LO;
+    const QUOTE_SPLAT: u64 = (b'"' as u64) * LO;
+    const BS_SPLAT: u64 = (b'\\' as u64) * LO;
+    while i < len {
+        while i + 8 <= len {
+            let w = u64::from_ne_bytes(raw[i..i + 8].try_into().unwrap());
+            let ctrl_or_non_ascii = (w | w.wrapping_sub(SPACE_SPLAT)) & HI;
+            let q = w ^ QUOTE_SPLAT;
+            let has_quote = q.wrapping_sub(LO) & !q & HI;
+            let bs = w ^ BS_SPLAT;
+            let has_bs = bs.wrapping_sub(LO) & !bs & HI;
+            if (ctrl_or_non_ascii | has_quote | has_bs) == 0 {
+                i += 8;
+                continue;
+            }
+            break;
+        }
+        if i >= len {
+            return None;
+        }
+        let b = raw[i];
+        if b == b'"' {
+            return Some((start, i - start, escaped, i + 1));
+        }
+        if b == b'\\' {
+            if raw.get(i + 1) != Some(&b'\\') {
+                return None;
+            }
+            escaped = true;
+            i += 2;
+            continue;
+        }
+        if b < 0x20 || b >= 0x80 {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Strict RFC 8259 JSON number syntax validator.
+#[inline]
+fn scan_json_number_rfc8259(raw: &[u8], mut p: usize) -> Option<usize> {
+    let len = raw.len();
+    if p >= len {
+        return None;
+    }
+    if raw[p] == b'-' {
+        p += 1;
+        if p >= len {
+            return None;
+        }
+    }
+    match raw[p] {
+        b'0' => {
+            p += 1;
+            if p < len && raw[p].is_ascii_digit() {
+                return None;
+            }
+        }
+        b'1'..=b'9' => {
+            p += 1;
+            while p < len && raw[p].is_ascii_digit() {
+                p += 1;
+            }
+        }
+        _ => return None,
+    }
+    if p < len && raw[p] == b'.' {
+        p += 1;
+        let frac_start = p;
+        while p < len && raw[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p == frac_start {
+            return None;
+        }
+    }
+    if p < len && (raw[p] == b'e' || raw[p] == b'E') {
+        p += 1;
+        if p < len && (raw[p] == b'+' || raw[p] == b'-') {
+            p += 1;
+        }
+        let exp_start = p;
+        while p < len && raw[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p == exp_start {
+            return None;
+        }
+    }
+    Some(p)
+}
+
+/// Validate a flat JSON array of RFC 8259 numbers `[n0, n1, ...]`, returning
+/// the position immediately after `]`.
+fn scan_number_array(raw: &[u8], start: usize) -> Option<usize> {
+    if raw.get(start) != Some(&b'[') {
+        return None;
+    }
+    let mut p = skip_whitespace(raw, start + 1);
+    if raw.get(p) == Some(&b']') {
+        return Some(p + 1);
+    }
+    loop {
+        p = scan_json_number_rfc8259(raw, p)?;
+        p = skip_whitespace(raw, p);
+        match raw.get(p) {
+            Some(b',') => p = skip_whitespace(raw, p + 1),
+            Some(b']') => return Some(p + 1),
+            _ => return None,
+        }
+    }
+}
+
+/// Validate a JSON polygon array `[[n, ...], ...]`, returning the position
+/// immediately after the outer `]`.
+fn scan_polygon_array(raw: &[u8], start: usize) -> Option<usize> {
+    if raw.get(start) != Some(&b'[') {
+        return None;
+    }
+    let mut p = skip_whitespace(raw, start + 1);
+    if raw.get(p) == Some(&b']') {
+        return Some(p + 1);
+    }
+    loop {
+        p = scan_number_array(raw, p)?;
+        p = skip_whitespace(raw, p);
+        match raw.get(p) {
+            Some(b',') => p = skip_whitespace(raw, p + 1),
+            Some(b']') => return Some(p + 1),
+            _ => return None,
+        }
+    }
+}
+
+/// Scan an unescaped ASCII object key starting at its opening `"`, returning
+/// `(key_bytes, pos_after_closing_quote)` or `None`.
+#[inline]
+fn scan_ascii_key(raw: &[u8], quote_pos: usize) -> Option<(&[u8], usize)> {
+    if raw.get(quote_pos) != Some(&b'"') {
+        return None;
+    }
+    let k_start = quote_pos + 1;
+    let mut k_end = k_start;
+    while k_end < raw.len() {
+        let b = raw[k_end];
+        if b == b'"' {
+            return Some((&raw[k_start..k_end], k_end + 1));
+        }
+        if b == b'\\' || b < 0x20 || b >= 0x80 {
+            return None;
+        }
+        k_end += 1;
+    }
+    None
+}
+
+/// Scan a plain `{"size": [h, w], "counts": "..."}` segmentation value at
+/// `raw[start..]`. Returns `(SegmSpan, next_pos_after_brace)` on success or
+/// `None` for uncompressed RLEs, other escapes, duplicate keys, or unknown
+/// fields.
+fn scan_rle_object_at(
+    raw: &[u8],
+    start: usize,
+    base: usize,
+    segm_spans: bool,
+) -> Option<(SegmSpan, usize)> {
+    if raw.get(start) != Some(&b'{') {
+        return None;
+    }
+    let mut p = skip_whitespace(raw, start + 1);
+    let mut counts: Option<SegmSpan> = None;
+    let mut seen_size = false;
+    loop {
+        if raw.get(p) == Some(&b'}') {
+            return Some((counts?, p + 1));
+        }
+        let (key, next_p) = scan_ascii_key(raw, p)?;
+        p = skip_whitespace(raw, next_p);
+        if raw.get(p) != Some(&b':') {
+            return None;
+        }
+        p = skip_whitespace(raw, p + 1);
+        match key {
+            b"counts" => {
+                if counts.is_some() {
+                    return None;
+                }
+                let (inner_start, inner_len, escaped, next) = scan_rle_string_swar(raw, p)?;
+                if segm_spans {
+                    if inner_len > SEGM_LEN_MASK as usize {
+                        return None;
+                    }
+                    let off = (raw[inner_start..].as_ptr() as usize - base) as u32;
+                    let kind = if escaped {
+                        SEGM_KIND_RLE_ESCAPED
+                    } else {
+                        SEGM_KIND_RLE_PLAIN
+                    };
+                    counts = Some((off, inner_len as u32 | kind));
+                } else {
+                    counts = Some(NO_SEGMENTATION);
+                }
+                p = next;
+            }
+            b"size" => {
+                if seen_size || raw.get(p) != Some(&b'[') {
+                    return None;
+                }
+                seen_size = true;
+                p = skip_whitespace(raw, p + 1);
+                let d0 = p;
+                while raw.get(p).is_some_and(u8::is_ascii_digit) {
+                    p += 1;
+                }
+                if p == d0 || (p - d0 > 1 && raw[d0] == b'0') {
+                    return None;
+                }
+                p = skip_whitespace(raw, p);
+                if raw.get(p) != Some(&b',') {
+                    return None;
+                }
+                p = skip_whitespace(raw, p + 1);
+                let d1 = p;
+                while raw.get(p).is_some_and(u8::is_ascii_digit) {
+                    p += 1;
+                }
+                if p == d1 || (p - d1 > 1 && raw[d1] == b'0') {
+                    return None;
+                }
+                p = skip_whitespace(raw, p);
+                if raw.get(p) != Some(&b']') {
+                    return None;
+                }
+                p += 1;
+            }
+            _ => return None,
+        }
+        p = skip_whitespace(raw, p);
+        match raw.get(p) {
+            Some(b',') => {
+                p = skip_whitespace(raw, p + 1);
+                if raw.get(p) == Some(&b'}') {
+                    return None;
+                }
+            }
+            Some(b'}') => {}
+            _ => return None,
+        }
+    }
+}
+
+/// Fast, strict, allocation-free parser for one standard COCO annotation or
+/// result object at `raw[start..]`.
+///
+/// Enforces the exact field set, integer bounds, Clinger decimal exactness,
+/// and RFC 8259 JSON syntax of [`Record`]. Anything outside the standard shape
+/// (duplicate keys, unknown fields, `caption`, nulls, exponents, uncompressed
+/// RLEs, malformed syntax) returns `None` so the caller parses that single
+/// record with `serde_json` and preserves its exact behavior and error.
+fn parse_record_fast(
+    raw: &[u8],
+    start: usize,
+    base: usize,
+    results: bool,
+    segm_spans: bool,
+) -> Option<(FastRecord, usize)> {
+    const F_ID: u16 = 1 << 0;
+    const F_IMAGE: u16 = 1 << 1;
+    const F_CAT: u16 = 1 << 2;
+    const F_BBOX: u16 = 1 << 3;
+    const F_AREA: u16 = 1 << 4;
+    const F_SCORE: u16 = 1 << 5;
+    const F_CROWD: u16 = 1 << 6;
+    const F_SEGM: u16 = 1 << 7;
+    const F_KPTS: u16 = 1 << 8;
+    const F_NKPT: u16 = 1 << 9;
+
+    if raw.get(start) != Some(&b'{') {
+        return None;
+    }
+    let mut p = skip_whitespace(raw, start + 1);
+    let mut seen = 0u16;
+    let mut rec = FastRecord {
+        id: None,
+        image_id: 0,
+        category_id: 0,
+        bbox: [0.0; 4],
+        area: None,
+        score: 0.0,
+        crowd: false,
+        segm: NO_SEGMENTATION,
+        pose_points: NO_SPAN,
+        pose_count: NO_SPAN,
+    };
+
+    loop {
+        if raw.get(p) == Some(&b'}') {
+            let required = if results {
+                F_IMAGE | F_CAT | F_BBOX
+            } else {
+                F_ID | F_IMAGE | F_CAT | F_BBOX
+            };
+            return ((seen & required) == required).then_some((rec, p + 1));
+        }
+        let (key, next_p) = scan_ascii_key(raw, p)?;
+        p = skip_whitespace(raw, next_p);
+        if raw.get(p) != Some(&b':') {
+            return None;
+        }
+        p = skip_whitespace(raw, p + 1);
+
+        match key {
+            b"image_id" => {
+                if seen & F_IMAGE != 0 {
+                    return None;
+                }
+                let (v, next) = parse_i64_fast(raw, p)?;
+                rec.image_id = v;
+                seen |= F_IMAGE;
+                p = next;
+            }
+            b"category_id" => {
+                if seen & F_CAT != 0 {
+                    return None;
+                }
+                let (v, next) = parse_i64_fast(raw, p)?;
+                rec.category_id = v;
+                seen |= F_CAT;
+                p = next;
+            }
+            b"bbox" => {
+                if seen & F_BBOX != 0 || raw.get(p) != Some(&b'[') {
+                    return None;
+                }
+                p = skip_whitespace(raw, p + 1);
+                for slot in 0..4 {
+                    let (v, next) = super::pose_numbers::scan_clinger_at(raw, p)?;
+                    rec.bbox[slot] = v;
+                    p = skip_whitespace(raw, next);
+                    if slot < 3 {
+                        if raw.get(p) != Some(&b',') {
+                            return None;
+                        }
+                        p = skip_whitespace(raw, p + 1);
+                    } else {
+                        if raw.get(p) != Some(&b']') {
+                            return None;
+                        }
+                        p += 1;
+                    }
+                }
+                seen |= F_BBOX;
+            }
+            b"score" => {
+                if seen & F_SCORE != 0 {
+                    return None;
+                }
+                let (v, next) = super::pose_numbers::scan_clinger_at(raw, p)?;
+                rec.score = v;
+                seen |= F_SCORE;
+                p = next;
+            }
+            b"segmentation" => {
+                if seen & F_SEGM != 0 {
+                    return None;
+                }
+                match raw.get(p) {
+                    Some(b'{') => {
+                        let (span, next) = scan_rle_object_at(raw, p, base, segm_spans)?;
+                        rec.segm = span;
+                        p = next;
+                    }
+                    Some(b'[') => {
+                        let next = scan_polygon_array(raw, p)?;
+                        if segm_spans {
+                            let slen = next - p;
+                            if slen > SEGM_LEN_MASK as usize {
+                                return None;
+                            }
+                            let off = (raw[p..].as_ptr() as usize - base) as u32;
+                            rec.segm = (off, slen as u32 | SEGM_KIND_GENERIC);
+                        }
+                        p = next;
+                    }
+                    _ => return None,
+                }
+                seen |= F_SEGM;
+            }
+            b"keypoints" => {
+                if seen & F_KPTS != 0 || !segm_spans {
+                    return None;
+                }
+                let next = scan_number_array(raw, p)?;
+                let off = (raw[p..].as_ptr() as usize - base) as u32;
+                rec.pose_points = (off, (next - p) as u32);
+                seen |= F_KPTS;
+                p = next;
+            }
+            b"num_keypoints" => {
+                if seen & F_NKPT != 0 || !segm_spans {
+                    return None;
+                }
+                let v_start = p;
+                let next = if raw[p..].starts_with(b"true") {
+                    p + 4
+                } else if raw[p..].starts_with(b"false") {
+                    p + 5
+                } else {
+                    parse_i64_fast(raw, p)?.1
+                };
+                let off = (raw[v_start..].as_ptr() as usize - base) as u32;
+                rec.pose_count = (off, (next - v_start) as u32);
+                seen |= F_NKPT;
+                p = next;
+            }
+            b"id" => {
+                if seen & F_ID != 0 {
+                    return None;
+                }
+                let (v, next) = parse_i64_fast(raw, p)?;
+                rec.id = Some(v);
+                seen |= F_ID;
+                p = next;
+            }
+            b"area" => {
+                if seen & F_AREA != 0 {
+                    return None;
+                }
+                let (v, next) = super::pose_numbers::scan_clinger_at(raw, p)?;
+                rec.area = Some(v);
+                seen |= F_AREA;
+                p = next;
+            }
+            b"iscrowd" => {
+                if seen & F_CROWD != 0 {
+                    return None;
+                }
+                if raw[p..].starts_with(b"true") {
+                    rec.crowd = true;
+                    p += 4;
+                } else if raw[p..].starts_with(b"false") {
+                    rec.crowd = false;
+                    p += 5;
+                } else {
+                    let (v, next) = parse_i64_fast(raw, p)?;
+                    rec.crowd = v != 0;
+                    p = next;
+                }
+                seen |= F_CROWD;
+            }
+            _ => return None,
+        }
+
+        p = skip_whitespace(raw, p);
+        match raw.get(p) {
+            Some(b',') => {
+                p = skip_whitespace(raw, p + 1);
+                if raw.get(p) == Some(&b'}') {
+                    return None;
+                }
+            }
+            Some(b'}') => {}
+            _ => return None,
+        }
+    }
+}
+
+/// Result or GT annotation arrays at least this large are parsed in parallel chunks.
+const PARALLEL_RESULTS_BYTES: usize = 1 << 22;
+
+/// Parse a top-level result array using [`parse_record_fast`] (in parallel when
+/// large enough and multi-threaded, or sequentially on one thread / small files),
+/// returning `None` to fall back to the ordinary `serde_json` parser.
+fn fast_results(raw: &[u8], segm_spans: bool) -> Option<Columns> {
     let mut first = skip_whitespace(raw, 0);
     if raw.get(first) != Some(&b'[') {
         return None;
     }
     first = skip_whitespace(raw, first + 1);
+    if raw.get(first) == Some(&b']') {
+        return (skip_whitespace(raw, first + 1) == raw.len())
+            .then(|| ColumnBuilder::new(true, raw.as_ptr() as usize, segm_spans).finish());
+    }
     if raw.get(first) != Some(&b'{') {
         return None;
     }
-    let chunks = threads * 4;
-    let mut starts = vec![first];
-    for chunk in 1..chunks {
-        let target = raw.len() / chunks * chunk;
-        if let Some(start) = candidate_record_start(raw, target.max(first + 1)) {
-            if start > *starts.last().unwrap() {
-                starts.push(start);
+    let (columns, end_pos) = parse_array_slice(raw, first, raw.len(), true, segm_spans)?;
+    (skip_whitespace(raw, end_pos) == raw.len()).then_some(columns)
+}
+
+/// Parse an annotation array whose first `{` sits at `first` and whose closing
+/// `]` lies before `limit`. Returns `(Columns, pos_after_closing_bracket)`.
+fn parse_array_slice(
+    raw: &[u8],
+    first: usize,
+    limit: usize,
+    results: bool,
+    segm_spans: bool,
+) -> Option<(Columns, usize)> {
+    let base = raw.as_ptr() as usize;
+    let threads = rayon::current_num_threads();
+    let span_len = limit.saturating_sub(first);
+    if span_len >= PARALLEL_RESULTS_BYTES && threads >= 2 {
+        let chunks = threads * 4;
+        let mut starts = vec![first];
+        for chunk in 1..chunks {
+            let target = first + span_len / chunks * chunk;
+            if let Some(start) = candidate_record_start(&raw[..limit], target.max(first + 1)) {
+                if start > *starts.last().unwrap() {
+                    starts.push(start);
+                }
+            }
+        }
+        if starts.len() > 1 {
+            let parts: Vec<Option<(ColumnBuilder, usize)>> = (0..starts.len())
+                .into_par_iter()
+                .map(|i| {
+                    parse_record_chunk(
+                        raw,
+                        starts[i],
+                        starts.get(i + 1).copied(),
+                        limit,
+                        base,
+                        results,
+                        segm_spans,
+                    )
+                })
+                .collect();
+            if let Some(parts) = parts.into_iter().collect::<Option<Vec<_>>>() {
+                let end_pos = parts.last()?.1;
+                let builders: Vec<ColumnBuilder> = parts.into_iter().map(|(b, _)| b).collect();
+                if !results && !gt_chunks_have_unique_ids(&builders) {
+                    return None;
+                }
+                return Some((concatenate(builders, results, base, segm_spans), end_pos));
+            }
+            // A candidate split may have landed inside a string or a duplicate
+            // GT ID aborted a chunk; retry sequentially with the fast parser
+            // before falling back to full serde deserialization.
+        }
+    }
+    let (builder, end_pos) = parse_record_chunk(raw, first, None, limit, base, results, segm_spans)?;
+    Some((builder.finish(), end_pos))
+}
+
+/// Verify that no GT annotation ID repeats across parallel chunks.
+fn gt_chunks_have_unique_ids(parts: &[ColumnBuilder]) -> bool {
+    // Fast path: strictly increasing GT IDs across chunks (standard COCO).
+    let mut monotonic = true;
+    let mut prev_max = i64::MIN;
+    let mut have_prev = false;
+    for part in parts {
+        if !part.has_id {
+            continue;
+        }
+        if part.id_set_active || (have_prev && part.min_id <= prev_max) {
+            monotonic = false;
+            break;
+        }
+        prev_max = part.max_id;
+        have_prev = true;
+    }
+    if monotonic {
+        return true;
+    }
+    let total: usize = parts.iter().map(|p| p.rows.len()).sum();
+    let mut seen: HashSet<i64, std::hash::BuildHasherDefault<super::IdHasher>> =
+        HashSet::with_capacity_and_hasher(total, Default::default());
+    for part in parts {
+        if let Some(gts) = &part.ground_truth {
+            for gt in gts {
+                if !seen.insert(gt.id) {
+                    return false;
+                }
             }
         }
     }
-    let base = raw.as_ptr() as usize;
-    let parts: Vec<Option<ColumnBuilder>> = (0..starts.len())
-        .into_par_iter()
-        .map(|i| parse_result_chunk(raw, starts[i], starts.get(i + 1).copied(), base, segm_spans))
-        .collect();
-    let parts: Vec<ColumnBuilder> = parts.into_iter().collect::<Option<_>>()?;
-    Some(concatenate(parts, base, segm_spans))
+    true
 }
 
 /// The first `{` at or after `from` that follows `}`, `,` and JSON whitespace.
@@ -419,41 +1143,52 @@ fn candidate_record_start(raw: &[u8], from: usize) -> Option<usize> {
 }
 
 /// Records from `start` up to exactly `end` (the next chunk's start), or to
-/// the closing bracket and end of input for the last chunk.
-fn parse_result_chunk(
+/// the closing `]` (before `limit`) for the last chunk.
+fn parse_record_chunk(
     raw: &[u8],
     start: usize,
     end: Option<usize>,
+    limit: usize,
     base: usize,
+    results: bool,
     segm_spans: bool,
-) -> Option<ColumnBuilder> {
-    let mut columns = ColumnBuilder::new(true, base, segm_spans);
+) -> Option<(ColumnBuilder, usize)> {
+    let mut columns = ColumnBuilder::new(results, base, segm_spans);
     let mut position = start;
+    let bound = end.unwrap_or(limit);
+    let slice = raw.get(..limit)?;
     loop {
-        let mut stream =
-            serde_json::Deserializer::from_slice(&raw[position..]).into_iter::<Record>();
-        let record = stream.next()?.ok()?;
-        position += stream.byte_offset();
-        columns.push(record).ok()?;
+        if let Some((fast_rec, next_pos)) =
+            parse_record_fast(slice, position, base, results, segm_spans)
+        {
+            columns.push_fast(fast_rec).ok()?;
+            position = next_pos;
+        } else {
+            let tail = slice.get(position..)?;
+            let mut stream = serde_json::Deserializer::from_slice(tail).into_iter::<Record>();
+            let record = stream.next()?.ok()?;
+            position += stream.byte_offset();
+            columns.push(record).ok()?;
+        }
         if columns.rows.len() == 1 {
             // Reserve for the chunk's estimated record count, so the columns
             // do not reallocate (and briefly double) while growing.
-            let chunk = end.unwrap_or(raw.len()) - start;
+            let chunk = bound.saturating_sub(start);
             let first = (position - start).max(1);
             columns.reserve(chunk / first + chunk / first / 8 + 16);
         }
-        position = skip_whitespace(raw, position);
-        match raw.get(position) {
+        position = skip_whitespace(slice, position);
+        match slice.get(position) {
             Some(b',') => {
-                position = skip_whitespace(raw, position + 1);
+                position = skip_whitespace(slice, position + 1);
                 if let Some(end) = end {
                     if position >= end {
-                        return (position == end).then_some(columns);
+                        return (position == end).then_some((columns, position));
                     }
                 }
             }
             Some(b']') if end.is_none() => {
-                return (skip_whitespace(raw, position + 1) == raw.len()).then_some(columns);
+                return Some((columns, position + 1));
             }
             _ => return None,
         }
@@ -461,14 +1196,22 @@ fn parse_result_chunk(
 }
 
 /// Join chunk columns in order, as one sequential parse would have built them.
-fn concatenate(parts: Vec<ColumnBuilder>, base: usize, segm_spans: bool) -> Columns {
+fn concatenate(
+    parts: Vec<ColumnBuilder>,
+    results: bool,
+    base: usize,
+    segm_spans: bool,
+) -> Columns {
     let total: usize = parts.iter().map(|part| part.rows.len()).sum();
     let any_pose = parts.iter().any(|part| !part.pose.is_empty());
     let any_wide = parts.iter().any(|part| part.wide.is_some());
     let any_segm = parts.iter().any(|part| !part.segm.is_empty());
-    let mut out = ColumnBuilder::new(true, base, segm_spans);
+    let mut out = ColumnBuilder::new(results, base, segm_spans);
     out.rows.reserve_exact(total);
     out.boxes.reserve_exact(total);
+    if let Some(gt) = &mut out.ground_truth {
+        gt.reserve_exact(total);
+    }
     if any_wide {
         out.wide = Some(Vec::with_capacity(total));
     }
@@ -488,6 +1231,9 @@ fn concatenate(parts: Vec<ColumnBuilder>, base: usize, segm_spans: bool) -> Colu
         }
         out.rows.extend(part.rows);
         out.boxes.extend(part.boxes);
+        if let (Some(dst), Some(src)) = (&mut out.ground_truth, part.ground_truth) {
+            dst.extend(src);
+        }
         if any_pose {
             if part.pose.is_empty() {
                 out.pose
@@ -505,6 +1251,163 @@ fn concatenate(parts: Vec<ColumnBuilder>, base: usize, segm_spans: bool) -> Colu
         }
     }
     out.finish()
+}
+
+/// Find the exclusive end offset of one JSON value starting at `raw[start..]`.
+/// Used to locate top-level fields (both `"annotations"` and metadata fields
+/// passed to `serde_json` + `json::Builder`). Rejects nesting deeper than
+/// `MAX_VALUE_DEPTH` so the fast path never accepts deeper nesting than
+/// `serde_json`'s whole-document recursion limit (128).
+fn scan_json_value_end(raw: &[u8], start: usize) -> Option<usize> {
+    const MAX_VALUE_DEPTH: usize = 120;
+    let len = raw.len();
+    let b0 = *raw.get(start)?;
+    match b0 {
+        b'{' | b'[' => {
+            let mut p = start + 1;
+            let mut depth = 1usize;
+            while p < len {
+                match raw[p] {
+                    b'"' => {
+                        p += 1;
+                        while p < len {
+                            let b = raw[p];
+                            if b == b'\\' {
+                                p += 2;
+                            } else if b == b'"' {
+                                p += 1;
+                                break;
+                            } else {
+                                p += 1;
+                            }
+                        }
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        if depth > MAX_VALUE_DEPTH {
+                            return None;
+                        }
+                        p += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        p += 1;
+                        if depth == 0 {
+                            return Some(p);
+                        }
+                    }
+                    _ => p += 1,
+                }
+            }
+            None
+        }
+        b'"' => {
+            let mut p = start + 1;
+            while p < len {
+                let b = raw[p];
+                if b == b'\\' {
+                    p += 2;
+                } else if b == b'"' {
+                    return Some(p + 1);
+                } else {
+                    p += 1;
+                }
+            }
+            None
+        }
+        _ => {
+            let mut p = start + 1;
+            while p < len && !matches!(raw[p], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') {
+                p += 1;
+            }
+            Some(p)
+        }
+    }
+}
+
+/// Fast top-level GT COCO file parser: scans top-level key/value ranges first,
+/// parses `"annotations"` via [`parse_array_slice`] while the GIL is released,
+/// and only constructs Python metadata dicts (preserving top-level key order)
+/// once annotations succeed. Falls back to [`Dataset`] on anything unusual.
+fn fast_gt_dataset(
+    py: Python<'_>,
+    raw: &[u8],
+    segm_spans: bool,
+) -> Option<(Py<PyDict>, Columns)> {
+    let mut p = skip_whitespace(raw, 0);
+    if raw.get(p) != Some(&b'{') {
+        return None;
+    }
+    p = skip_whitespace(raw, p + 1);
+    let mut fields: Vec<(&str, usize, usize, bool)> = Vec::new();
+    let mut ann_range: Option<(usize, usize)> = None;
+    loop {
+        if raw.get(p) == Some(&b'}') {
+            if skip_whitespace(raw, p + 1) != raw.len() {
+                return None;
+            }
+            break;
+        }
+        let (key_bytes, next_p) = scan_ascii_key(raw, p)?;
+        let key = std::str::from_utf8(key_bytes).ok()?;
+        p = skip_whitespace(raw, next_p);
+        if raw.get(p) != Some(&b':') {
+            return None;
+        }
+        p = skip_whitespace(raw, p + 1);
+        let val_end = scan_json_value_end(raw, p)?;
+        let is_ann = key_bytes == b"annotations";
+        if is_ann {
+            if ann_range.is_some() || raw.get(p) != Some(&b'[') {
+                return None;
+            }
+            ann_range = Some((p, val_end));
+        }
+        fields.push((key, p, val_end, is_ann));
+        p = skip_whitespace(raw, val_end);
+        match raw.get(p) {
+            Some(b',') => {
+                p = skip_whitespace(raw, p + 1);
+                if raw.get(p) == Some(&b'}') {
+                    return None;
+                }
+            }
+            Some(b'}') => {}
+            _ => return None,
+        }
+    }
+    let (ann_start, ann_end) = ann_range?;
+    let first = skip_whitespace(raw, ann_start + 1);
+    let columns = py.detach(|| -> Option<Columns> {
+        if raw.get(first) == Some(&b']') {
+            return (first + 1 == ann_end)
+                .then(|| ColumnBuilder::new(false, raw.as_ptr() as usize, segm_spans).finish());
+        }
+        if raw.get(first) != Some(&b'{') {
+            return None;
+        }
+        let (cols, parsed_end) = parse_array_slice(raw, first, ann_end, false, segm_spans)?;
+        (parsed_end == ann_end).then_some(cols)
+    })?;
+
+    let metadata = PyDict::new(py);
+    let mut memo = HashMap::with_capacity(64);
+    for (key, val_start, val_end, is_ann) in fields {
+        if is_ann {
+            metadata.set_item("annotations", py.None()).ok()?;
+        } else {
+            let mut de = serde_json::Deserializer::from_slice(&raw[val_start..val_end]);
+            let value = super::json::Builder {
+                py,
+                memo: &mut memo,
+            }
+            .deserialize(&mut de)
+            .ok()?;
+            de.end().ok()?;
+            metadata.set_item(key, value).ok()?;
+        }
+    }
+    Some((metadata.unbind(), columns))
 }
 
 struct Dataset<'py> {
@@ -585,17 +1488,18 @@ const UNSELECTED: Slot = (u32::MAX, u32::MAX);
 impl CompactBbox {
     /// Resolve every row's image and category slot once. Each later pass reads
     /// this column instead of repeating two map lookups per row.
-    pub(super) fn slots(&self, images: &IdMap<u32>, categories: &IdMap<u32>) -> Vec<Slot> {
+    pub(super) fn slots(&self, images: &SlotMap, categories: &SlotMap) -> Vec<Slot> {
         (0..self.rows.len())
             .map(|index| self.slot(index, images, categories))
             .collect()
     }
 
     /// The slots of one row; see [`CompactBbox::slots`].
-    pub(super) fn slot(&self, index: usize, images: &IdMap<u32>, categories: &IdMap<u32>) -> Slot {
+    #[inline]
+    pub(super) fn slot(&self, index: usize, images: &SlotMap, categories: &SlotMap) -> Slot {
         let (image, category) = self.ids(index);
-        match (images.get(&image), categories.get(&category)) {
-            (Some(&image), Some(&category)) => (image, category),
+        match (images.get(image), categories.get(category)) {
+            (Some(image), Some(category)) => (image, category),
             _ => UNSELECTED,
         }
     }
@@ -638,25 +1542,39 @@ impl CompactBbox {
     }
 
     /// Scalar instances of the selected rows; `slot` gives each row's slots.
-    /// Bbox evaluation passes map lookups, which need no per-row slot column.
+    /// Scans `self.rows` once, sharing `self.boxes` when every row is selected
+    /// and materialising a filtered box vector only once a row is skipped.
     pub fn instances(&self, is_gt: bool, slot: impl Fn(usize) -> Slot) -> Instances {
-        let n = (0..self.rows.len())
-            .filter(|&index| slot(index) != UNSELECTED)
-            .count();
-        let geom = if n == self.rows.len() {
-            GeomStore::SharedBboxes(Arc::clone(&self.boxes))
-        } else {
-            GeomStore::Bboxes(Vec::with_capacity(n))
+        let total = self.rows.len();
+        let mut out = Instances {
+            ids: Vec::with_capacity(total),
+            scores: Vec::with_capacity(total),
+            areas: Vec::with_capacity(total),
+            iscrowd: if is_gt {
+                Vec::with_capacity(total)
+            } else {
+                Vec::new()
+            },
+            ignore: if is_gt {
+                Vec::with_capacity(total)
+            } else {
+                Vec::new()
+            },
+            lvis_mark: Vec::new(),
+            bboxes: Vec::new(),
+            img_slot: Vec::with_capacity(total),
+            cat_slot: Vec::with_capacity(total),
+            geom: GeomStore::SharedBboxes(Arc::clone(&self.boxes)),
         };
-        let mut out = super::new_instances_with_geom(n, geom);
-        if !is_gt {
-            // The engine reads crowd and ignore flags of ground truth only.
-            out.iscrowd = Vec::new();
-            out.ignore = Vec::new();
-        }
+        let mut filtered_boxes: Option<Vec<[f64; 4]>> = None;
         for (index, row) in self.rows.iter().enumerate() {
             let (image, category) = slot(index);
             if (image, category) == UNSELECTED {
+                if filtered_boxes.is_none() {
+                    let mut v = Vec::with_capacity(total - 1);
+                    v.extend_from_slice(&self.boxes[..index]);
+                    filtered_boxes = Some(v);
+                }
                 continue;
             }
             let (id, area, crowd) = match &self.ground_truth {
@@ -675,10 +1593,22 @@ impl CompactBbox {
                 out.iscrowd.push(crowd);
                 out.ignore.push(crowd);
             }
-            out.lvis_mark.push(false);
-            if let GeomStore::Bboxes(ref mut boxes) = out.geom {
+            if let Some(boxes) = &mut filtered_boxes {
                 boxes.push(self.boxes[index]);
             }
+        }
+        if let Some(mut boxes) = filtered_boxes {
+            if out.ids.len() * 2 < total {
+                out.ids.shrink_to_fit();
+                out.scores.shrink_to_fit();
+                out.areas.shrink_to_fit();
+                out.iscrowd.shrink_to_fit();
+                out.ignore.shrink_to_fit();
+                out.img_slot.shrink_to_fit();
+                out.cat_slot.shrink_to_fit();
+                boxes.shrink_to_fit();
+            }
+            out.geom = GeomStore::Bboxes(boxes);
         }
         out
     }
@@ -889,27 +1819,53 @@ impl CompactBbox {
             .filter(|&i| slots[i as usize] != UNSELECTED)
             .collect();
         let base = self.raw.as_ptr() as usize;
-        let mask = |selected: usize, scratch: &mut rle::PolyScratch| -> Result<MaskRef, String> {
+        #[derive(Default)]
+        struct SpanScratch {
+            poly: rle::PolyScratch,
+            coords: Vec<f64>,
+            ends: Vec<u32>,
+        }
+        let mask = |selected: usize, scratch: &mut SpanScratch| -> Result<MaskRef, String> {
             let index = rows[selected] as usize;
             let (image, category) = slots[index];
-            let (offset, length) = spans.get(index).copied().unwrap_or(NO_SEGMENTATION);
-            let parsed = if (offset, length) == NO_SEGMENTATION {
+            let (offset, len_and_kind) = spans.get(index).copied().unwrap_or(NO_SEGMENTATION);
+            let mut fast_poly = false;
+            let parsed = if (offset, len_and_kind) == NO_SEGMENTATION {
                 None
-            } else if let Some((coords, ends)) = super::pose_numbers::decode_polygons(
-                &self.raw[offset as usize..offset as usize + length as usize],
-            ) {
-                Some(SpanSegm::Raw(RawSegm::Poly { coords, ends }))
             } else {
-                let value = &self.raw[offset as usize..offset as usize + length as usize];
-                if let Some(encoded) = common_encoded_mask(value, base) {
-                    Some(encoded)
+                let kind = len_and_kind & !SEGM_LEN_MASK;
+                let length = len_and_kind & SEGM_LEN_MASK;
+                if kind == SEGM_KIND_RLE_PLAIN {
+                    Some(SpanSegm::Encoded {
+                        start: offset as usize,
+                        len: length,
+                        escaped: false,
+                    })
+                } else if kind == SEGM_KIND_RLE_ESCAPED {
+                    Some(SpanSegm::Encoded {
+                        start: offset as usize,
+                        len: length,
+                        escaped: true,
+                    })
                 } else {
-                    let mut de = serde_json::Deserializer::from_slice(value);
-                    let parsed = SpanGeometry(base)
-                        .deserialize(&mut de)
-                        .and_then(|parsed| de.end().map(|()| parsed))
-                        .map_err(|e| e.to_string())?;
-                    Some(parsed)
+                    let value = &self.raw[offset as usize..offset as usize + length as usize];
+                    if super::pose_numbers::decode_polygons_into(
+                        value,
+                        &mut scratch.coords,
+                        &mut scratch.ends,
+                    ) {
+                        fast_poly = true;
+                        None
+                    } else if let Some(encoded) = common_encoded_mask(value, base) {
+                        Some(encoded)
+                    } else {
+                        let mut de = serde_json::Deserializer::from_slice(value);
+                        let parsed = SpanGeometry(base)
+                            .deserialize(&mut de)
+                            .and_then(|parsed| de.end().map(|()| parsed))
+                            .map_err(|e| e.to_string())?;
+                        Some(parsed)
+                    }
                 }
             };
             let (h, w) = sizes[image as usize]
@@ -919,6 +1875,15 @@ impl CompactBbox {
                 || detection_keep.is_some_and(|keep| !keep[selected])
             {
                 return Ok(MaskRef::Ready(Default::default()));
+            }
+            if fast_poly {
+                return Ok(MaskRef::Ready(rle::rle_fr_polys_flat_into(
+                    &scratch.coords,
+                    &scratch.ends,
+                    h,
+                    w,
+                    &mut scratch.poly,
+                )));
             }
             Ok(match parsed {
                 Some(SpanSegm::Encoded {
@@ -932,8 +1897,15 @@ impl CompactBbox {
                     w,
                     escaped,
                 },
-                Some(SpanSegm::Raw(raw)) => MaskRef::Ready(super::raw_to_rle(&raw, h, w, scratch)),
-                None => MaskRef::Ready(super::raw_to_rle(&self.box_geometry(index), h, w, scratch)),
+                Some(SpanSegm::Raw(raw)) => {
+                    MaskRef::Ready(super::raw_to_rle(&raw, h, w, &mut scratch.poly))
+                }
+                None => MaskRef::Ready(super::raw_to_rle(
+                    &self.box_geometry(index),
+                    h,
+                    w,
+                    &mut scratch.poly,
+                )),
             })
         };
         // Write each selected row directly into its final slot. Collecting
@@ -941,7 +1913,7 @@ impl CompactBbox {
         let mut masks = Vec::with_capacity(rows.len());
         masks.resize_with(rows.len(), || MaskRef::Ready(Default::default()));
         let parsed = masks.par_iter_mut().enumerate().try_for_each_init(
-            rle::PolyScratch::default,
+            SpanScratch::default,
             |scratch, (selected, dest)| {
                 *dest = mask(selected, scratch)?;
                 Ok::<(), String>(())
@@ -951,7 +1923,7 @@ impl CompactBbox {
             .map(|()| masks)
             .or_else(|_| -> Result<Vec<MaskRef>, String> {
                 // Report the first failing row in file order, as the sequential path does.
-                let mut scratch = rle::PolyScratch::default();
+                let mut scratch = SpanScratch::default();
                 for selected in 0..rows.len() {
                     mask(selected, &mut scratch)?;
                 }
@@ -1679,15 +2651,18 @@ pub fn load_compact_bbox(
     path: &str,
     results: bool,
 ) -> PyResult<(Py<PyDict>, CompactBbox)> {
-    let raw = std::fs::read(path).map_err(|e| PyIOError::new_err(e.to_string()))?;
+    let raw = py
+        .detach(|| std::fs::read(path))
+        .map_err(|e| PyIOError::new_err(e.to_string()))?;
     let segm_spans = u32::try_from(raw.len()).is_ok_and(|n| n < u32::MAX);
-    let parallel = if results {
-        parallel_results(&raw, segm_spans)
+    let fast = if results {
+        py.detach(|| fast_results(&raw, segm_spans))
+            .map(|columns| (PyDict::new(py).unbind(), columns))
     } else {
-        None
+        fast_gt_dataset(py, &raw, segm_spans)
     };
-    let (metadata, (rows, wide, ground_truth, boxes, pose, segm)) = match parallel {
-        Some(columns) => (PyDict::new(py).unbind(), columns),
+    let (metadata, (rows, wide, ground_truth, boxes, pose, segm)) = match fast {
+        Some(parsed) => parsed,
         None => {
             let mut de = serde_json::Deserializer::from_slice(&raw);
             let parsed = if results {

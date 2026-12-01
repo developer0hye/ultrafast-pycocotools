@@ -141,9 +141,9 @@ pub enum GeomStore {
 ///
 /// Every annotation lies in exactly one `(image, category)` cell (one image
 /// cell with `useCats = 0`), and `compute_iou` runs once per cell, so an
-/// encoded mask is decoded at most once per evaluation: the same work as
-/// decoding every mask up front, without holding all decoded runs at once.
-/// Decoding uses the same `Rle::from_str` as the eager path.
+/// encoded mask is decoded at most once per evaluation into the per-thread
+/// [`SEGM_ARENA`] using [`rle::decode_json_counts_into`], which produces the
+/// exact same run array as `Rle::from_str`.
 #[derive(Clone, Debug)]
 pub enum MaskRef {
     /// Already decoded or rasterised (polygons, run lists, escaped strings,
@@ -161,39 +161,93 @@ pub enum MaskRef {
     },
 }
 
-impl MaskRef {
-    fn resolve<'a>(&'a self, raw: &[u8]) -> std::borrow::Cow<'a, Rle> {
-        match self {
-            Self::Ready(rle) => std::borrow::Cow::Borrowed(rle),
-            &Self::Encoded {
-                start,
-                len,
-                h,
-                w,
-                escaped,
-            } => {
-                let text = &raw[start..start + len as usize];
-                std::borrow::Cow::Owned(Rle::from_json_counts(text, escaped, h, w))
-            }
-        }
-    }
+/// Per-thread scratch for decoding [`GeomStore::EncodedMasks`] into a flat run
+/// arena without allocating a fresh `Vec<u32>` per mask.
+#[derive(Default)]
+struct SegmArena {
+    arena: Vec<u32>,
+    dt_slots: Vec<DecodedSlot>,
+    gt_slots: Vec<DecodedSlot>,
+    iscrowd: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+enum DecodedSlot {
+    Ready(u32),
+    Arena {
+        h: u32,
+        w: u32,
+        start: usize,
+        end: usize,
+    },
+}
+
+std::thread_local! {
+    static SEGM_ARENA: std::cell::RefCell<SegmArena> =
+        std::cell::RefCell::new(SegmArena::default());
 }
 
 impl GeomStore {
-    /// Plain masks for the selected annotations, decoding encoded ones.
-    fn mask_refs(&self, idx: &[u32]) -> Option<Vec<std::borrow::Cow<'_, Rle>>> {
+    fn is_plain_masks(&self) -> bool {
+        matches!(self, Self::Masks(_) | Self::EncodedMasks { .. })
+    }
+
+    fn decode_into_arena(&self, idx: &[u32], arena: &mut Vec<u32>, slots: &mut Vec<DecodedSlot>) {
+        slots.clear();
         match self {
-            Self::Masks(masks) => Some(
-                idx.iter()
-                    .map(|&i| std::borrow::Cow::Borrowed(&masks[i as usize]))
-                    .collect(),
-            ),
-            Self::EncodedMasks { raw, masks } => Some(
-                idx.iter()
-                    .map(|&i| masks[i as usize].resolve(raw))
-                    .collect(),
-            ),
-            _ => None,
+            Self::Masks(_) => {
+                slots.extend(idx.iter().map(|&i| DecodedSlot::Ready(i)));
+            }
+            Self::EncodedMasks { raw, masks } => {
+                for &i in idx {
+                    match &masks[i as usize] {
+                        MaskRef::Ready(_) => slots.push(DecodedSlot::Ready(i)),
+                        &MaskRef::Encoded {
+                            start,
+                            len,
+                            h,
+                            w,
+                            escaped,
+                        } => {
+                            let text = &raw[start..start + len as usize];
+                            let (a, b) = rle::decode_json_counts_into(text, escaped, arena);
+                            slots.push(DecodedSlot::Arena {
+                                h,
+                                w,
+                                start: a,
+                                end: b,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("decode_into_arena called on non-mask store"),
+        }
+    }
+
+    #[inline]
+    fn view_of<'a>(&'a self, slot: DecodedSlot, arena: &'a [u32]) -> rle::RleView<'a> {
+        match slot {
+            DecodedSlot::Ready(i) => {
+                let r = match self {
+                    Self::Masks(v) => &v[i as usize],
+                    Self::EncodedMasks { masks, .. } => match &masks[i as usize] {
+                        MaskRef::Ready(r) => r,
+                        _ => unreachable!(),
+                    },
+                    _ => unreachable!(),
+                };
+                rle::RleView {
+                    h: r.h,
+                    w: r.w,
+                    cnts: &r.cnts,
+                }
+            }
+            DecodedSlot::Arena { h, w, start, end } => rle::RleView {
+                h,
+                w,
+                cnts: &arena[start..end],
+            },
         }
     }
 
@@ -219,7 +273,7 @@ pub struct Instances {
     pub ignore: Vec<bool>,
     /// LVIS extension: a detection of a category that is not exhaustively
     /// annotated in this image is ignored rather than counted as a false
-    /// positive. Always false for plain COCO.
+    /// positive. Empty for plain COCO.
     pub lvis_mark: Vec<bool>,
     /// Keypoint runs only: the ground-truth box OKS uses for its fall-back
     /// distance and for the CrowdPose area substitute.
@@ -233,10 +287,10 @@ pub struct Instances {
 
 impl Instances {
     pub fn len(&self) -> usize {
-        self.ids.len()
+        self.img_slot.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+        self.img_slot.is_empty()
     }
 }
 
@@ -512,20 +566,39 @@ impl CatImage<'_> {
     }
 }
 
+const DET_ALL_IGNORED: u32 = u32::MAX;
+const DET_ALL_FP: u32 = u32::MAX - 1;
+const DET_ALL_TP: u32 = u32::MAX - 2;
+
 /// Per-image match result for one area range, in the compact form
 /// accumulation needs.
 #[derive(Default)]
 struct ImgMatch {
-    /// `T * D`, ground-truth slot or -1. Kept only for the APIs that report
-    /// matches (`evalImgs`, `per_instance`); otherwise the matcher uses scratch.
+    /// `T * D`, ground-truth slot or -1. Kept only for `evalImgs` / `per_instance`.
     dt_match: Vec<i32>,
-    /// `D * T` (detection-major): `IGNORED`, `TRUE_POSITIVE` or
-    /// `FALSE_POSITIVE` at each IoU threshold. All that accumulation reads.
-    outcome: Vec<u8>,
-    /// `G`, in ignore-sorted order.
+    /// Per detection: uniform tag (`DET_ALL_IGNORED`, `DET_ALL_FP`, `DET_ALL_TP`)
+    /// or byte offset into `mixed_outcomes` where `T` outcomes sit contiguously.
+    det_tag: Vec<u32>,
+    /// Threshold outcomes for detections whose verdicts differ across thresholds.
+    mixed_outcomes: Vec<u8>,
+    /// Number of non-ignored ground truths in this area range.
+    n_non_ignore: u32,
+    /// `G`, in ignore-sorted order. Kept only for `evalImgs` / `per_instance`.
     gt_ignore: Vec<bool>,
     /// Permutation applied to the ground truth (ignore-sorted, stable).
     gt_perm: Vec<u32>,
+}
+
+impl ImgMatch {
+    #[inline]
+    fn outcome_at(&self, d: usize, t: usize) -> u8 {
+        match self.det_tag[d] {
+            DET_ALL_IGNORED => IGNORED,
+            DET_ALL_FP => FALSE_POSITIVE,
+            DET_ALL_TP => TRUE_POSITIVE,
+            off => self.mixed_outcomes[off as usize + t],
+        }
+    }
 }
 
 pub struct Evaluator {
@@ -550,8 +623,17 @@ impl Evaluator {
         };
         let timings = Timings::default();
         let t = Instant::now();
-        let gt_groups = Grouping::build(&gt.img_slot, &gt.cat_slot, n_groups, params.use_cats);
-        let dt_groups = Grouping::build(&dt.img_slot, &dt.cat_slot, n_groups, params.use_cats);
+        let (gt_groups, dt_groups) = if gt.len() + dt.len() >= 8192 {
+            rayon::join(
+                || Grouping::build(&gt.img_slot, &gt.cat_slot, n_groups, params.use_cats),
+                || Grouping::build(&dt.img_slot, &dt.cat_slot, n_groups, params.use_cats),
+            )
+        } else {
+            (
+                Grouping::build(&gt.img_slot, &gt.cat_slot, n_groups, params.use_cats),
+                Grouping::build(&dt.img_slot, &dt.cat_slot, n_groups, params.use_cats),
+            )
+        };
         Timings::add(&timings.group_ns, t);
         Evaluator {
             params,
@@ -579,6 +661,7 @@ impl Evaluator {
             self.gt.iscrowd.fill(false);
         }
         let pairs: std::collections::HashSet<(i64, i64)> = non_exhaustive.into_iter().collect();
+        self.dt.lvis_mark.resize(self.dt.len(), false);
         for i in 0..self.dt.len() {
             let pair = self
                 .params
@@ -710,6 +793,41 @@ impl Evaluator {
             rle::bb_iou_indexed(dv, gv, dt_idx, gt_idx, &self.gt.iscrowd, out);
             return;
         }
+        let floor = self.match_floor();
+
+        if self.dt.geom.is_plain_masks() && self.gt.geom.is_plain_masks() {
+            SEGM_ARENA.with(|cell| {
+                let mut sc = cell.borrow_mut();
+                sc.arena.clear();
+                let SegmArena {
+                    arena,
+                    dt_slots,
+                    gt_slots,
+                    iscrowd: sc_crowd,
+                } = &mut *sc;
+                sc_crowd.clear();
+                sc_crowd.extend(gt_idx.iter().map(|&g| self.gt.iscrowd[g as usize] as u8));
+                self.dt.geom.decode_into_arena(dt_idx, arena, dt_slots);
+                self.gt.geom.decode_into_arena(gt_idx, arena, gt_slots);
+                let dv: Vec<rle::RleView<'_>> = dt_slots
+                    .iter()
+                    .map(|&s| self.dt.geom.view_of(s, arena))
+                    .collect();
+                let gv: Vec<rle::RleView<'_>> = gt_slots
+                    .iter()
+                    .map(|&s| self.gt.geom.view_of(s, arena))
+                    .collect();
+                rle::rle_iou_views_above(&dv, &gv, sc_crowd, floor, out);
+                // Release oversized arenas after unusually large cells (e.g.
+                // high-resolution crowded LVIS cells) so worker threads do not
+                // retain tens of megabytes after evaluation returns.
+                const MAX_ARENA_CAP: usize = 1_000_000;
+                if arena.capacity() > MAX_ARENA_CAP {
+                    *arena = Vec::new();
+                }
+            });
+            return;
+        }
         // Pose never consumes crowd flags in the OKS kernel.
         let iscrowd: Vec<u8> = if self.params.iou_type == IouType::Keypoints {
             Vec::new()
@@ -719,17 +837,6 @@ impl Evaluator {
                 .map(|&g| self.gt.iscrowd[g as usize] as u8)
                 .collect()
         };
-        let floor = self.match_floor();
-
-        if let (Some(dv), Some(gv)) = (
-            self.dt.geom.mask_refs(dt_idx),
-            self.gt.geom.mask_refs(gt_idx),
-        ) {
-            let d: Vec<&Rle> = dv.iter().map(|m| m.as_ref()).collect();
-            let g: Vec<&Rle> = gv.iter().map(|m| m.as_ref()).collect();
-            rle::rle_iou_refs_above(&d, &g, &iscrowd, floor, out);
-            return;
-        }
         match (&self.dt.geom, &self.gt.geom) {
             (
                 GeomStore::Boundaries {
@@ -847,14 +954,12 @@ impl Evaluator {
     fn evaluate_img(&self, ci: &CatImage<'_>, area_idx: usize) -> Option<ImgMatch> {
         let mut out = ImgMatch::default();
         let mut scratch = MatchScratch::default();
-        self.evaluate_img_into(ci, area_idx, &mut out, &mut scratch, true)
-            .then_some(out)
+        self.evaluate_img_into(ci, area_idx, &mut out, &mut scratch, true);
+        Some(out)
     }
 
     /// `evaluateImg`, writing into caller-owned buffers.
     ///
-    /// Returns whether this image contributes anything, which depends only on
-    /// whether it has any annotations and so is the same for every area range.
     /// Reusing `out` across area ranges is what keeps this off the allocator:
     /// at Objects365 scale the per-image vectors were 20 million allocations,
     /// and sixteen threads contending for the heap costs more than the
@@ -866,7 +971,7 @@ impl Evaluator {
         out: &mut ImgMatch,
         scratch: &mut MatchScratch,
         keep_matches: bool,
-    ) -> bool {
+    ) {
         // RunJoin already excludes groups with neither GT nor detections.
         // A zero maxDets may empty a real detection-only group afterwards;
         // pycocotools still exposes its empty evalImgs record, not None.
@@ -878,7 +983,9 @@ impl Evaluator {
         // borrowing them one field at a time through `out` would not compile.
         let ImgMatch {
             dt_match,
-            outcome,
+            det_tag,
+            mixed_outcomes,
+            n_non_ignore,
             gt_ignore,
             gt_perm,
         } = out;
@@ -893,125 +1000,321 @@ impl Evaluator {
         gt_perm.clear();
         // Stable binary partition without a comparison sort or its scratch allocation.
         gt_perm.extend((0..g_n as u32).filter(|&i| !ignore[i as usize]));
+        let non_ig = gt_perm.len();
+        *n_non_ignore = non_ig as u32;
         gt_perm.extend((0..g_n as u32).filter(|&i| ignore[i as usize]));
         gt_ignore.clear();
-        gt_ignore.extend(gt_perm.iter().map(|&i| ignore[i as usize]));
+        if keep_matches {
+            gt_ignore.extend(gt_perm.iter().map(|&i| ignore[i as usize]));
+        }
 
         dt_match.clear();
         if keep_matches {
             dt_match.resize(t_n * d_n, -1);
         }
-        // Every unclaimed detection keeps its area/LVIS outcome. A successful
-        // match overwrites exactly its own (detection, threshold) byte below.
-        // Only diagnostics need the threshold-major table of match indices.
-        outcome.clear();
-        outcome.reserve(d_n * t_n);
+        mixed_outcomes.clear();
+        det_tag.clear();
+        det_tag.reserve(d_n);
+        let has_lvis = !self.dt.lvis_mark.is_empty();
         for &d in ci.dt_idx.iter() {
             let d = d as usize;
             let area = self.dt.areas[d];
-            let ignored = area < a_rng[0] || area > a_rng[1] || self.dt.lvis_mark[d];
-            outcome.resize(
-                outcome.len() + t_n,
-                if ignored { IGNORED } else { FALSE_POSITIVE },
-            );
-        }
-        if g_n == 0 {
-            return true;
-        }
-        let gt_matched = &mut scratch.gt_matched;
-        gt_matched.clear();
-        gt_matched.resize(g_n, false);
-
-        if !ci.ious.is_empty() {
-            let thrs = &self.params.iou_thrs;
-            // The ground truths each detection scans, in ignore-sorted order.
-            // With several thresholds, only those whose IoU is not below the
-            // lowest effective threshold `floor` (NaN included), listed once
-            // instead of rescanned per threshold. A ground truth left out has
-            // `v < floor <= best` at every threshold, and `best` only grows
-            // during a scan, so the full scan would reach `continue` at it or
-            // the `break`. The break fires at the first ignored ground truth
-            // while a real match is held, and every later ground truth is
-            // ignored too, so each later candidate either `continue`s as
-            // matched or fires the same break: `m` ends the same.
-            let (scan, scan_at) = (&mut scratch.scan, &mut scratch.scan_at);
-            scan.clear();
-            scan_at.clear();
-            scan_at.push(0);
-            if thrs.len() > 1 {
-                let floor = thrs
-                    .iter()
-                    .fold(f64::INFINITY, |f, &t| f64::min(f, f64::min(t, 1.0 - 1e-10)));
-                for dind in 0..d_n {
-                    // Below `floor` the detection is skipped at every threshold.
-                    let best = ci.best_iou[dind];
-                    if best >= floor || best.is_nan() {
-                        let row = &ci.ious[dind * g_n..(dind + 1) * g_n];
-                        scan.extend((0..g_n as u32).filter(|&gind| {
-                            let v = row[gt_perm[gind as usize] as usize];
-                            v >= floor || v.is_nan()
-                        }));
-                    }
-                    scan_at.push(scan.len() as u32);
-                }
+            let ignored =
+                area < a_rng[0] || area > a_rng[1] || (has_lvis && self.dt.lvis_mark[d]);
+            det_tag.push(if ignored {
+                DET_ALL_IGNORED
             } else {
-                scan.extend(0..g_n as u32);
+                DET_ALL_FP
+            });
+        }
+        if g_n == 0 || ci.ious.is_empty() || t_n == 0 {
+            return;
+        }
+
+        let thrs = &self.params.iou_thrs;
+        let gt_crowd = &mut scratch.gt_crowd;
+        gt_crowd.clear();
+        gt_crowd.extend(
+            gt_perm
+                .iter()
+                .map(|&gsrc| self.gt.iscrowd[ci.gt_idx[gsrc as usize] as usize]),
+        );
+
+        #[inline(always)]
+        fn record_match(
+            det_tag: &mut [u32],
+            mixed_outcomes: &mut Vec<u8>,
+            dind: usize,
+            tind: usize,
+            t_n: usize,
+            outcome: u8,
+        ) {
+            if t_n == 1 {
+                det_tag[dind] = match outcome {
+                    IGNORED => DET_ALL_IGNORED,
+                    TRUE_POSITIVE => DET_ALL_TP,
+                    _ => DET_ALL_FP,
+                };
+                return;
             }
-            let every = thrs.len() <= 1;
-            for (tind, &thr) in thrs.iter().enumerate() {
-                gt_matched.fill(false);
+            let tag = det_tag[dind];
+            let base = match tag {
+                DET_ALL_IGNORED => IGNORED,
+                DET_ALL_FP => FALSE_POSITIVE,
+                DET_ALL_TP => TRUE_POSITIVE,
+                off => {
+                    mixed_outcomes[off as usize + tind] = outcome;
+                    return;
+                }
+            };
+            if outcome == base {
+                return;
+            }
+            let off = u32::try_from(mixed_outcomes.len())
+                .expect("mixed_outcomes offset exceeds u32 range");
+            debug_assert!(off < DET_ALL_TP);
+            mixed_outcomes.resize(mixed_outcomes.len() + t_n, base);
+            mixed_outcomes[off as usize + tind] = outcome;
+            det_tag[dind] = off;
+        }
+
+        if t_n == 1 {
+            // pycocotools clamps the effective threshold at `1 - 1e-10` so a
+            // near-perfect match still passes at threshold 1.0. Checking
+            // `best_iou[dind] < thr_clamped` never skips when `best_iou` is NaN
+            // (IEEE 754 `NaN < x` is false).
+            let thr_clamped = f64::min(thrs[0], 1.0 - 1e-10);
+            if g_n <= 64 {
+                // With `g_n <= 64`, `matched_mask` and `crowd_mask` track
+                // `gt_matched[gind]` and `gt_crowd[gind]` in one register:
+                // `((matched_mask & !crowd_mask) >> gind) & 1 != 0` holds iff
+                // `gt_matched[gind] && !gt_crowd[gind]`, and because `gt_perm`
+                // puts all non-ignored ground truths in `0..non_ig`,
+                // `gind >= non_ig` is identical to `gt_ignore[gind]`.
+                let mut crowd_mask = 0u64;
+                for (gind, &c) in gt_crowd.iter().enumerate() {
+                    if c {
+                        crowd_mask |= 1u64 << gind;
+                    }
+                }
+                let mut matched_mask = 0u64;
                 for dind in 0..d_n {
-                    // pycocotools clamps the floor so a threshold of exactly
-                    // 1.0 can still match a pair whose IoU rounds just below.
-                    let mut best = f64::min(thr, 1.0 - 1e-10);
-                    // No ground truth can pass `v >= best`: the scan below would
-                    // leave `m` at -1 and change nothing. NaN never skips.
-                    if ci.best_iou[dind] < best {
+                    if ci.best_iou[dind] < thr_clamped {
                         continue;
                     }
+                    let mut best = thr_clamped;
                     let mut m: i32 = -1;
-                    let ginds = if every {
-                        &scan[..]
-                    } else {
-                        &scan[scan_at[dind] as usize..scan_at[dind + 1] as usize]
-                    };
-                    for &gind in ginds {
-                        let gind = gind as usize;
-                        let gsrc = gt_perm[gind] as usize;
-                        // Already claimed by a higher-scoring detection, and
-                        // not a crowd region (which may absorb many).
-                        if gt_matched[gind] && !self.gt.iscrowd[ci.gt_idx[gsrc] as usize] {
+                    let row = &ci.ious[dind * g_n..(dind + 1) * g_n];
+                    for gind in 0..g_n {
+                        if ((matched_mask & !crowd_mask) >> gind) & 1 != 0 {
                             continue;
                         }
-                        // Ground truths are ignore-sorted, so once we hold a
-                        // real match there is nothing better further right.
-                        if m > -1 && !gt_ignore[m as usize] && gt_ignore[gind] {
+                        // Once matched to a non-ignored GT (`m < non_ig`),
+                        // stop at the first ignored GT: pycocotools never
+                        // replaces a real match with an ignored one, and all
+                        // remaining GTs are ignored.
+                        if m > -1 && (m as usize) < non_ig && gind >= non_ig {
                             break;
                         }
-                        let v = ci.ious[dind * g_n + gsrc];
+                        let v = row[gt_perm[gind] as usize];
                         if v < best {
                             continue;
                         }
                         best = v;
                         m = gind as i32;
                     }
-                    if m < 0 {
+                    if m >= 0 {
+                        let mu = m as usize;
+                        if keep_matches {
+                            dt_match[dind] = m;
+                        }
+                        let outcome = if mu >= non_ig { IGNORED } else { TRUE_POSITIVE };
+                        record_match(det_tag, mixed_outcomes, dind, 0, 1, outcome);
+                        matched_mask |= 1u64 << mu;
+                    }
+                }
+            } else {
+                let gt_matched = &mut scratch.gt_matched;
+                gt_matched.clear();
+                gt_matched.resize(g_n, false);
+                for dind in 0..d_n {
+                    if ci.best_iou[dind] < thr_clamped {
                         continue;
                     }
-                    if keep_matches {
-                        dt_match[tind * d_n + dind] = m;
+                    let mut best = thr_clamped;
+                    let mut m: i32 = -1;
+                    let row = &ci.ious[dind * g_n..(dind + 1) * g_n];
+                    for gind in 0..g_n {
+                        if gt_matched[gind] && !gt_crowd[gind] {
+                            continue;
+                        }
+                        if m > -1 && (m as usize) < non_ig && gind >= non_ig {
+                            break;
+                        }
+                        let v = row[gt_perm[gind] as usize];
+                        if v < best {
+                            continue;
+                        }
+                        best = v;
+                        m = gind as i32;
                     }
-                    outcome[dind * t_n + tind] = if gt_ignore[m as usize] {
-                        IGNORED
-                    } else {
-                        TRUE_POSITIVE
-                    };
-                    gt_matched[m as usize] = true;
+                    if m >= 0 {
+                        let mu = m as usize;
+                        if keep_matches {
+                            dt_match[dind] = m;
+                        }
+                        let outcome = if mu >= non_ig { IGNORED } else { TRUE_POSITIVE };
+                        record_match(det_tag, mixed_outcomes, dind, 0, 1, outcome);
+                        gt_matched[mu] = true;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Multiple IoU thresholds: pre-filter detections and `(gind, iou)` pairs
+        // against the lowest effective threshold `floor = min_t min(thr_t, 1 - 1e-10)`.
+        // Exactness: for every threshold `t`, the initial `best` is
+        // `thr_clamped >= floor` and `best` only increases, so any omitted pair
+        // has `v < floor <= best` (and is not NaN) and would take `if v < best { continue }`
+        // at every threshold. Retained pairs keep ascending `gind` order, so tie
+        // breaking and the first-ignored-GT `break` behave identically.
+        let floor = thrs
+            .iter()
+            .fold(f64::INFINITY, |f, &t| f64::min(f, f64::min(t, 1.0 - 1e-10)));
+        let (scan_pairs, active_dets) = (&mut scratch.scan_pairs, &mut scratch.active_dets);
+        scan_pairs.clear();
+        active_dets.clear();
+        for dind in 0..d_n {
+            let best = ci.best_iou[dind];
+            if best >= floor || best.is_nan() {
+                let start = scan_pairs.len() as u32;
+                let row = &ci.ious[dind * g_n..(dind + 1) * g_n];
+                for gind in 0..g_n {
+                    let v = row[gt_perm[gind] as usize];
+                    if v >= floor || v.is_nan() {
+                        scan_pairs.push((gind as u32, v));
+                    }
+                }
+                let end = scan_pairs.len() as u32;
+                if end > start {
+                    active_dets.push((dind as u32, start, end));
+                }
+            }
+        }
+        if active_dets.is_empty() {
+            return;
+        }
+
+        if g_n <= 64 {
+            // Same `u64` bitmask equivalence as the `t_n == 1` path above:
+            // `blocked = matched_mask & !crowd_mask` marks exactly those GTs
+            // with `gt_matched[gind] && !gt_crowd[gind]`.
+            let mut crowd_mask = 0u64;
+            for (gind, &c) in gt_crowd.iter().enumerate() {
+                if c {
+                    crowd_mask |= 1u64 << gind;
+                }
+            }
+            let non_crowd_mask = !crowd_mask;
+            for (tind, &thr) in thrs.iter().enumerate() {
+                let thr_clamped = f64::min(thr, 1.0 - 1e-10);
+                let mut matched_mask = 0u64;
+                for &(dind_u32, s, e) in active_dets.iter() {
+                    let dind = dind_u32 as usize;
+                    if ci.best_iou[dind] < thr_clamped {
+                        continue;
+                    }
+                    let mut best = thr_clamped;
+                    let mut m: i32 = -1;
+                    let blocked = matched_mask & non_crowd_mask;
+                    for &(gind_u32, v) in &scan_pairs[s as usize..e as usize] {
+                        let gind = gind_u32 as usize;
+                        if (blocked >> gind) & 1 != 0 {
+                            continue;
+                        }
+                        if m > -1 && (m as usize) < non_ig && gind >= non_ig {
+                            break;
+                        }
+                        if v < best {
+                            continue;
+                        }
+                        best = v;
+                        m = gind as i32;
+                    }
+                    if m >= 0 {
+                        let mu = m as usize;
+                        if keep_matches {
+                            dt_match[tind * d_n + dind] = m;
+                        }
+                        let outcome = if mu >= non_ig { IGNORED } else { TRUE_POSITIVE };
+                        record_match(det_tag, mixed_outcomes, dind, tind, t_n, outcome);
+                        matched_mask |= 1u64 << mu;
+                    }
+                }
+            }
+        } else {
+            let gt_matched = &mut scratch.gt_matched;
+            gt_matched.clear();
+            gt_matched.resize(g_n, false);
+            for (tind, &thr) in thrs.iter().enumerate() {
+                let thr_clamped = f64::min(thr, 1.0 - 1e-10);
+                gt_matched.fill(false);
+                for &(dind_u32, s, e) in active_dets.iter() {
+                    let dind = dind_u32 as usize;
+                    if ci.best_iou[dind] < thr_clamped {
+                        continue;
+                    }
+                    let mut best = thr_clamped;
+                    let mut m: i32 = -1;
+                    for &(gind_u32, v) in &scan_pairs[s as usize..e as usize] {
+                        let gind = gind_u32 as usize;
+                        if gt_matched[gind] && !gt_crowd[gind] {
+                            continue;
+                        }
+                        if m > -1 && (m as usize) < non_ig && gind >= non_ig {
+                            break;
+                        }
+                        if v < best {
+                            continue;
+                        }
+                        best = v;
+                        m = gind as i32;
+                    }
+                    if m >= 0 {
+                        let mu = m as usize;
+                        if keep_matches {
+                            dt_match[tind * d_n + dind] = m;
+                        }
+                        let outcome = if mu >= non_ig { IGNORED } else { TRUE_POSITIVE };
+                        record_match(det_tag, mixed_outcomes, dind, tind, t_n, outcome);
+                        gt_matched[mu] = true;
+                    }
                 }
             }
         }
 
-        true
+        // Collapse any mixed detection whose verdicts ended up uniform across
+        // all thresholds back to a uniform tag. Exactness: `det_tag[dind]` is
+        // read only through `outcome_at` and the equivalent tag branches in
+        // `accumulate_area` / `outcomes_on`, which yield the exact same outcome
+        // byte at every threshold `0..t_n` whether stored uniformly or in a
+        // slice of `t_n` identical bytes.
+        for &(dind_u32, _, _) in active_dets.iter() {
+            let dind = dind_u32 as usize;
+            let tag = det_tag[dind];
+            if tag < DET_ALL_TP {
+                let slice = &mixed_outcomes[tag as usize..tag as usize + t_n];
+                let first = slice[0];
+                if slice[1..].iter().all(|&o| o == first) {
+                    det_tag[dind] = match first {
+                        IGNORED => DET_ALL_IGNORED,
+                        TRUE_POSITIVE => DET_ALL_TP,
+                        _ => DET_ALL_FP,
+                    };
+                }
+            }
+        }
     }
 
     /// Run the whole evaluation.
@@ -1088,34 +1391,20 @@ impl Evaluator {
                 // Allocated once per category and refilled for each area
                 // range: which images contribute depends only on whether they
                 // have annotations, which does not vary by area.
-                let mut matches: Vec<Option<ImgMatch>> = Vec::new();
-                // The score-sorted detection order is the same for every area
-                // range and every maxDets: area only changes which ground
-                // truths are ignored, and maxDets only takes a prefix of each
-                // image's list. Sorting inside the (area, maxDets) loops meant
-                // sorting the same data twelve times for a default run, which
-                // on a dense detector is most of the accumulate cost.
-                let mut order: Vec<(f64, u32, u32)> = Vec::new();
+                let mut matches: Vec<ImgMatch> = Vec::new();
+                let mut order: Vec<(u64, u32, u32)> = Vec::new();
                 let mut order_ready = false;
-                // Per-area outcomes of `order`, threshold-major; see `gather_outcomes`.
-                let mut outcomes: Vec<u8> = Vec::new();
                 for a in 0..a_n {
                     let t = Instant::now();
                     if matches.is_empty() {
-                        matches.resize_with(work.len(), || Some(ImgMatch::default()));
+                        matches.resize_with(work.len(), ImgMatch::default);
                     }
-                    // Buffers stay attached to their image slot, so reuse
-                    // across area ranges survives the parallel split; the
-                    // scratch is per worker.
                     matches
                         .par_iter_mut()
                         .zip(work.par_iter())
                         .with_min_len(PAR_MIN_IMAGES)
-                        .for_each_init(MatchScratch::default, |scratch, (slot, ci)| {
-                            let mut buf = slot.take().unwrap_or_default();
-                            *slot = self
-                                .evaluate_img_into(ci, a, &mut buf, scratch, collect_eval_imgs)
-                                .then_some(buf);
+                        .for_each_init(MatchScratch::default, |scratch, (mm, ci)| {
+                            self.evaluate_img_into(ci, a, mm, scratch, collect_eval_imgs);
                         });
                     Timings::add(&self.timings.match_ns, t);
                     let t = Instant::now();
@@ -1123,20 +1412,13 @@ impl Evaluator {
                         self.build_order(&work, &mut order);
                         order_ready = true;
                     }
-                    let npig: usize = matches
-                        .iter()
-                        .flatten()
-                        .map(|mm| mm.gt_ignore.iter().filter(|&&ig| !ig).count())
-                        .sum();
+                    let npig: usize = matches.iter().map(|mm| mm.n_non_ignore as usize).sum();
                     if npig > 0 {
-                        Self::gather_outcomes(&matches, &order, t_n, &mut outcomes);
                         Self::recall_sample_counts(&p.rec_thrs, npig, &mut buf.sample_tp);
-                        for (m, &max_det) in p.max_dets.iter().enumerate() {
-                            self.accumulate_slice(
-                                &order, &outcomes, npig, max_det, a, m, t_n, r_n, a_n, m_n,
-                                &mut buf, &mut out,
-                            );
-                        }
+                        self.accumulate_area(
+                            &work, &matches, &order, npig, a, t_n, r_n, a_n, m_n, &mut buf,
+                            &mut out,
+                        );
                     }
                     Timings::add(&self.timings.accumulate_ns, t);
                     if collect_eval_imgs {
@@ -1182,7 +1464,7 @@ impl Evaluator {
     fn materialise_eval_imgs(
         &self,
         work: &[CatImage<'_>],
-        matches: &[Option<ImgMatch>],
+        matches: &[ImgMatch],
         k: usize,
         a: usize,
         i_n: usize,
@@ -1192,7 +1474,6 @@ impl Evaluator {
         let max_det = p.max_dets.last().copied().unwrap_or(0);
         let mut out: Vec<Option<ImgEval>> = vec![None; i_n];
         for (ci, mm) in work.iter().zip(matches.iter()) {
-            let Some(mm) = mm else { continue };
             let g_n = ci.gt_idx.len();
             let d_n = ci.dt_idx.len();
             let gt_ids: Vec<i64> = mm
@@ -1229,55 +1510,32 @@ impl Evaluator {
                 dt_matches,
                 gt_matches,
                 dt_ignore: (0..t_n * d_n)
-                    .map(|i| mm.outcome[(i % d_n) * t_n + i / d_n] == IGNORED)
+                    .map(|i| mm.outcome_at(i % d_n, i / d_n) == IGNORED)
                     .collect(),
             });
         }
         out
     }
 
-    /// Flatten (image, detection) in image order and stable-sort by descending
-    /// score — the list pycocotools builds with np.concatenate followed by
-    /// argsort(kind='mergesort').
-    ///
-    /// Built for the largest maxDets; smaller ones are a subsequence, and
-    /// filtering a stably-sorted list leaves it stably sorted, so this runs
-    /// once per category rather than once per (area, maxDets).
-    ///
-    /// The per-image indices already have the largest cap and score order.
-    /// Read each score once from its source when constructing the global order.
-    fn build_order(&self, work: &[CatImage<'_>], order: &mut Vec<(f64, u32, u32)>) {
+    /// Stable descending score order across every detection in `work` (already
+    /// capped per image at `max_dets.last()`). Filtering a stable sort by
+    /// `d < max_dets[m]` keeps the exact same stable order as pycocotools'
+    /// per-image `[0:maxDet]` slice followed by `argsort(-dtScores, kind='mergesort')`,
+    /// because `desc_key` induces the exact same order as `cmp_desc_score` and
+    /// `par_sort_by_key` / `sort_by_key` are both stable.
+    fn build_order(&self, work: &[CatImage<'_>], order: &mut Vec<(u64, u32, u32)>) {
         order.clear();
+        let total: usize = work.iter().map(|c| c.dt_idx.len()).sum();
+        order.reserve(total);
         for (i, cell) in work.iter().enumerate() {
             for (rank, &d) in cell.dt_idx.iter().enumerate() {
-                order.push((self.dt.scores[d as usize], i as u32, rank as u32));
+                order.push((desc_key(self.dt.scores[d as usize]), i as u32, rank as u32));
             }
         }
-        order.sort_by(|x, y| cmp_desc_score(x.0, y.0));
-    }
-
-    /// Transpose every ranked detection's outcomes into
-    /// `outcomes[t * order.len() + n]`, once per area range.
-    ///
-    /// The curves for each maxDets limit then read these bytes in order, instead
-    /// of fetching them from a different per-image vector for every (maxDets,
-    /// threshold, detection). The values are the same, so the tp/fp counts and
-    /// every division are unchanged.
-    fn gather_outcomes(
-        matches: &[Option<ImgMatch>],
-        order: &[(f64, u32, u32)],
-        t_n: usize,
-        outcomes: &mut Vec<u8>,
-    ) {
-        let nd = order.len();
-        outcomes.clear();
-        outcomes.resize(t_n * nd, IGNORED);
-        for (n, &(_, i, d)) in order.iter().enumerate() {
-            let mm = matches[i as usize].as_ref().unwrap();
-            let row = &mm.outcome[d as usize * t_n..(d as usize + 1) * t_n];
-            for (t, &outcome) in row.iter().enumerate() {
-                outcomes[t * nd + n] = outcome;
-            }
+        if order.len() >= 8192 && rayon::current_num_threads() > 1 {
+            order.par_sort_by_key(|&(key, _, _)| key);
+        } else {
+            order.sort_by_key(|&(key, _, _)| key);
         }
     }
 
@@ -1310,19 +1568,30 @@ impl Evaluator {
         }));
     }
 
-    /// The body of pycocotools' `accumulate` for one (category, area, maxDet).
+    /// The body of pycocotools' `accumulate` for all `maxDets` limits of one
+    /// `(category, area)` in a single pass over `order`.
+    ///
+    /// Exactness:
+    /// - Splitting false positives into `fp_all[m]` (from `DET_ALL_FP`, uniform
+    ///   across all thresholds) and `fp_extra[m * t_n + t]` (from mixed
+    ///   detections) preserves the exact running FP count `fp_all[m] + fp_extra[...]`
+    ///   before each true positive for every `(m, t)` pair.
+    /// - Between consecutive true positives, FP count only increases while TP
+    ///   is constant, so precision `tp / (fp + tp + EPS)` can only decrease.
+    ///   Therefore the right-to-left monotone precision envelope takes its
+    ///   maximum exclusively at true-positive positions (or at the final point
+    ///   when `tp == 0`), and `EPS` is kept verbatim in `(fp + tp + EPS)`.
     ///
     /// `npig` is the number of non-ignored ground truths, which must be
-    /// positive; the caller skips the slice otherwise, as pycocotools does.
+    /// positive; the caller skips the area otherwise, as pycocotools does.
     #[allow(clippy::too_many_arguments)]
-    fn accumulate_slice(
+    fn accumulate_area(
         &self,
-        order: &[(f64, u32, u32)],
-        outcomes: &[u8],
+        work: &[CatImage<'_>],
+        matches: &[ImgMatch],
+        order: &[(u64, u32, u32)],
         npig: usize,
-        max_det: usize,
         a: usize,
-        m: usize,
         t_n: usize,
         r_n: usize,
         a_n: usize,
@@ -1330,100 +1599,138 @@ impl Evaluator {
         buf: &mut AccumBuf,
         out: &mut CatOut,
     ) {
-        // `d` is the detection's rank inside its own image, so keeping
-        // `d < max_det` is exactly pycocotools' per-image `[0:maxDet]` cut.
-        // The largest limit uses the gathered outcomes directly. Smaller
-        // per-image prefixes keep the positions of their detections in `order`.
-        let nd_all = order.len();
-        let full = max_det >= self.params.max_dets.last().copied().unwrap_or(0);
-        if !full {
-            buf.selected.clear();
-            buf.selected.extend(
-                order
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, &(_, _, d))| (d as usize) < max_det)
-                    .map(|(n, _)| n as u32),
-            );
+        if m_n == 0 || t_n == 0 {
+            return;
         }
-        let nd = if full { nd_all } else { buf.selected.len() };
-        let npig_f = npig as f64;
-        let need = &buf.sample_tp;
+        let max_dets = &self.params.max_dets;
+        let mt = m_n * t_n;
+        if buf.hits.len() < mt {
+            buf.hits.resize_with(mt, Vec::new);
+        }
+        for h in &mut buf.hits[..mt] {
+            h.clear();
+        }
+        buf.fp_all.clear();
+        buf.fp_all.resize(m_n, 0);
+        buf.fp_extra.clear();
+        buf.fp_extra.resize(mt, 0);
+        buf.first_pos.clear();
+        buf.first_pos.resize(m_n, u32::MAX);
 
-        for t in 0..t_n {
-            let row = &outcomes[t * nd_all..(t + 1) * nd_all];
-            let row = if full {
-                row
-            } else {
-                buf.row.clear();
-                buf.row
-                    .extend(buf.selected.iter().map(|&n| row[n as usize]));
-                &buf.row
-            };
-            let sample = |ri: usize| (t * r_n + ri) * a_n * m_n + a * m_n + m;
-            // `(false positives so far, position)` at each true positive.
-            buf.hits.clear();
-            let mut fp = 0usize;
-            for (n, &outcome) in row.iter().enumerate() {
-                if outcome == TRUE_POSITIVE {
-                    buf.hits.push((fp as u32, n as u32));
-                }
-                fp += usize::from(outcome == FALSE_POSITIVE);
-            }
-            let tp = buf.hits.len();
-            out.recall[(t * a_n + a) * m_n + m] = if nd == 0 { 0.0 } else { tp as f64 / npig_f };
+        let fp_all = &mut buf.fp_all;
+        let fp_extra = &mut buf.fp_extra;
+        let first_pos = &mut buf.first_pos;
+        let hits = &mut buf.hits;
+        let mut unseen_first = m_n;
 
-            // Samples beyond the final recall read zero, as in pycocotools.
-            let mut pending = r_n;
-            while pending > 0 && (nd == 0 || need[pending - 1] > tp) {
-                pending -= 1;
-                out.precision[sample(pending)] = 0.0;
-                out.scores[sample(pending)] = 0.0;
-            }
-            if nd == 0 {
-                continue;
-            }
-
-            // pycocotools' envelope is the suffix maximum of the precision
-            // `tp / (fp + tp + EPS)` over detections. Between true positives
-            // `tp` is fixed and the denominator never decreases, so precision
-            // never rises there: every suffix maximum is attained at a true
-            // positive. Walking the true positives from the last one therefore
-            // yields the envelope at each of them. Sample `i` sits on the
-            // `need[i]`-th true positive, or on the first detection when
-            // `need[i]` is 0, where the envelope is the maximum overall (all
-            // zeros when there is no true positive).
-            // `+ EPS` is np.spacing(1) in the reference. Dropping it changes
-            // the first point of every curve by one ULP.
-            let mut envelope = if tp == 0 {
-                0.0 / (fp as f64 + 0.0 + EPS)
-            } else {
-                f64::NEG_INFINITY
-            };
-            for k in (1..=tp).rev() {
-                let (fp_k, n) = buf.hits[k - 1];
-                let value = k as f64 / (fp_k as f64 + k as f64 + EPS);
-                if value > envelope {
-                    envelope = value;
-                }
-                if pending > 0 && need[pending - 1] == k {
-                    let position = if full {
-                        n as usize
-                    } else {
-                        buf.selected[n as usize] as usize
-                    };
-                    while pending > 0 && need[pending - 1] == k {
-                        pending -= 1;
-                        out.precision[sample(pending)] = envelope;
-                        out.scores[sample(pending)] = order[position].0;
+        for (n, &(_, img_i, d)) in order.iter().enumerate() {
+            let d_usize = d as usize;
+            if unseen_first > 0 {
+                for m in 0..m_n {
+                    if d_usize < max_dets[m] && first_pos[m] == u32::MAX {
+                        first_pos[m] = n as u32;
+                        unseen_first -= 1;
                     }
                 }
             }
-            let first = if full { 0 } else { buf.selected[0] as usize };
-            while pending > 0 {
-                pending -= 1;
-                out.precision[sample(pending)] = envelope;
-                out.scores[sample(pending)] = order[first].0;
+            let mm = &matches[img_i as usize];
+            let tag = mm.det_tag[d_usize];
+            if tag == DET_ALL_IGNORED {
+                continue;
+            }
+            if tag == DET_ALL_FP {
+                for m in 0..m_n {
+                    if d_usize < max_dets[m] {
+                        fp_all[m] += 1;
+                    }
+                }
+            } else if tag == DET_ALL_TP {
+                let n32 = n as u32;
+                for m in 0..m_n {
+                    if d_usize < max_dets[m] {
+                        let base = m * t_n;
+                        let fa = fp_all[m];
+                        for t in 0..t_n {
+                            hits[base + t].push((fa + fp_extra[base + t], n32));
+                        }
+                    }
+                }
+            } else {
+                let n32 = n as u32;
+                let slice = &mm.mixed_outcomes[tag as usize..tag as usize + t_n];
+                for m in 0..m_n {
+                    if d_usize < max_dets[m] {
+                        let base = m * t_n;
+                        let fa = fp_all[m];
+                        for (t, &o) in slice.iter().enumerate() {
+                            if o == TRUE_POSITIVE {
+                                hits[base + t].push((fa + fp_extra[base + t], n32));
+                            } else if o == FALSE_POSITIVE {
+                                fp_extra[base + t] += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let npig_f = npig as f64;
+        let need = &buf.sample_tp;
+        let score_of = |pos: usize| {
+            let (_, img_i, d) = order[pos];
+            self.dt.scores[work[img_i as usize].dt_idx[d as usize] as usize]
+        };
+
+        for m in 0..m_n {
+            let has_dets = first_pos[m] != u32::MAX;
+            let base = m * t_n;
+            let fa = fp_all[m];
+            for t in 0..t_n {
+                let sample = |ri: usize| (t * r_n + ri) * a_n * m_n + a * m_n + m;
+                let h = &hits[base + t];
+                let tp = h.len();
+                out.recall[(t * a_n + a) * m_n + m] =
+                    if !has_dets { 0.0 } else { tp as f64 / npig_f };
+
+                let mut pending = r_n;
+                while pending > 0 && (!has_dets || need[pending - 1] > tp) {
+                    pending -= 1;
+                    out.precision[sample(pending)] = 0.0;
+                    out.scores[sample(pending)] = 0.0;
+                }
+                if !has_dets {
+                    continue;
+                }
+
+                let mut envelope = if tp == 0 {
+                    let fp = (fa + fp_extra[base + t]) as f64;
+                    0.0 / (fp + 0.0 + EPS)
+                } else {
+                    f64::NEG_INFINITY
+                };
+                for k in (1..=tp).rev() {
+                    let (fp_k, n_pos) = h[k - 1];
+                    let value = k as f64 / (fp_k as f64 + k as f64 + EPS);
+                    if value > envelope {
+                        envelope = value;
+                    }
+                    if pending > 0 && need[pending - 1] == k {
+                        let score = score_of(n_pos as usize);
+                        while pending > 0 && need[pending - 1] == k {
+                            pending -= 1;
+                            out.precision[sample(pending)] = envelope;
+                            out.scores[sample(pending)] = score;
+                        }
+                    }
+                }
+                if pending > 0 {
+                    let first_score = score_of(first_pos[m] as usize);
+                    while pending > 0 {
+                        pending -= 1;
+                        out.precision[sample(pending)] = envelope;
+                        out.scores[sample(pending)] = first_score;
+                    }
+                }
             }
         }
     }
@@ -1479,7 +1786,7 @@ impl Evaluator {
                             score: self.dt.scores[di],
                             gt_id,
                             iou,
-                            ignore: mm.outcome[d * p.iou_thrs.len() + t_idx] == IGNORED,
+                            ignore: mm.outcome_at(d, t_idx) == IGNORED,
                         });
                     }
                     for (slot, &perm) in mm.gt_perm.iter().enumerate() {
@@ -1533,14 +1840,21 @@ impl Evaluator {
         let mut cells: Vec<(u32, Option<Run>, Option<Run>)> = Vec::new();
         let mut units: Vec<(usize, std::ops::Range<usize>, usize)> = Vec::new();
         let mut total = 0usize;
+        let threads = rayon::current_num_threads();
         for k in 0..self.n_groups {
             let start = cells.len();
             cells.extend(RunJoin::new(
                 self.gt_groups.group(k),
                 self.dt_groups.group(k),
             ));
-            for c0 in (start..cells.len()).step_by(PAR_MIN_IMAGES) {
-                let c1 = (c0 + PAR_MIN_IMAGES).min(cells.len());
+            let group_len = cells.len() - start;
+            let step = if !sequential && self.n_groups < threads * 2 && group_len > 0 {
+                (group_len / (threads * 4)).clamp(4, PAR_MIN_IMAGES)
+            } else {
+                PAR_MIN_IMAGES
+            };
+            for c0 in (start..cells.len()).step_by(step) {
+                let c1 = (c0 + step).min(cells.len());
                 let len: usize = cells[c0..c1]
                     .iter()
                     .map(|&(_, _, dr)| dr.map_or(0, |r| (r.len as usize).min(cap)))
@@ -1618,10 +1932,13 @@ impl Evaluator {
                             &mut keys,
                         );
                         let d_n = order.len();
+                        let has_lvis = !self.dt.lvis_mark.is_empty();
                         for (j, &src) in order[..d_n].iter().enumerate() {
                             let src = src as usize;
                             let a = self.dt.areas[src];
-                            let ignored = a < a_rng[0] || a > a_rng[1] || self.dt.lvis_mark[src];
+                            let ignored = a < a_rng[0]
+                                || a > a_rng[1]
+                                || (has_lvis && self.dt.lvis_mark[src]);
                             cat_slot[at + j] = k as u32;
                             img_id[at + j] = id;
                             score[at + j] = self.dt.scores[src];
@@ -1635,18 +1952,23 @@ impl Evaluator {
                     }
                     _ => {
                         self.fill_cell(img_slot, gr, dr, max_det_all, &mut cell, &mut keys);
-                        if !self.evaluate_img_into(&cell, a_idx, &mut mm, &mut scratch, false) {
-                            continue;
-                        }
-                        npig += mm.gt_ignore.iter().filter(|&&ig| !ig).count() as u64;
+                        self.evaluate_img_into(&cell, a_idx, &mut mm, &mut scratch, false);
+                        npig += mm.n_non_ignore as u64;
                         let d_n = cell.dt_idx.len().min(max_det);
                         cat_slot[at..at + d_n].fill(k as u32);
                         img_id[at..at + d_n].fill(id);
-                        for (dest, &d) in score[at..at + d_n].iter_mut().zip(cell.dt_idx.iter()) {
-                            *dest = self.dt.scores[d as usize];
+                        for (j, &d) in cell.dt_idx[..d_n].iter().enumerate() {
+                            score[at + j] = self.dt.scores[d as usize];
+                            let dst = &mut outcome[(at + j) * t_n..(at + j + 1) * t_n];
+                            match mm.det_tag[j] {
+                                DET_ALL_IGNORED => dst.fill(IGNORED),
+                                DET_ALL_FP => dst.fill(FALSE_POSITIVE),
+                                DET_ALL_TP => dst.fill(TRUE_POSITIVE),
+                                off => dst.copy_from_slice(
+                                    &mm.mixed_outcomes[off as usize..off as usize + t_n],
+                                ),
+                            }
                         }
-                        outcome[at * t_n..(at + d_n) * t_n]
-                            .copy_from_slice(&mm.outcome[..d_n * t_n]);
                         at += d_n;
                     }
                 }
@@ -1670,21 +1992,24 @@ impl Evaluator {
 #[derive(Default)]
 struct MatchScratch {
     ignore: Vec<bool>,
+    gt_crowd: Vec<bool>,
     gt_matched: Vec<bool>,
-    /// Ground-truth positions each detection scans; see `evaluate_img_into`.
-    scan: Vec<u32>,
-    /// `D + 1` offsets into `scan`.
-    scan_at: Vec<u32>,
+    /// Pre-filtered `(gind, iou)` pairs above `floor` for `t_n > 1`.
+    scan_pairs: Vec<(u32, f64)>,
+    /// Active `(dind, start, end)` slices into `scan_pairs`.
+    active_dets: Vec<(u32, u32, u32)>,
 }
 
 #[derive(Default)]
 struct AccumBuf {
-    /// Positions in `order` kept by a maxDets limit below the largest.
-    selected: Vec<u32>,
-    /// One threshold's outcomes for `selected`.
-    row: Vec<u8>,
-    /// `(false positives before it, position)` for each true positive.
-    hits: Vec<(u32, u32)>,
+    /// Per `(m, t)` list of `(false positives before it, position in order)` at each TP.
+    hits: Vec<Vec<(u32, u32)>>,
+    /// Uniform false-positive count per `maxDets` limit.
+    fp_all: Vec<u32>,
+    /// Additional false-positive count from mixed-verdict detections per `(m, t)`.
+    fp_extra: Vec<u32>,
+    /// First position in `order` kept by each `maxDets` limit (`u32::MAX` if empty).
+    first_pos: Vec<u32>,
     /// `Evaluator::recall_sample_counts` for the current category and area.
     sample_tp: Vec<usize>,
 }
@@ -2717,5 +3042,277 @@ mod tests {
         // change tie-breaking.
         assert_eq!(cmp_desc_score(0.0, -0.0), Ordering::Equal);
         assert_eq!(cmp_desc_score(-0.0, 0.0), Ordering::Equal);
+    }
+
+    /// Build `EvalParams` and `Instances` for synthetic multi-image tests.
+    fn synthetic_params(n_img: usize, n_cat: usize) -> EvalParams {
+        EvalParams {
+            img_ids: (1..=n_img as i64).collect(),
+            cat_ids: (1..=n_cat as i64).collect(),
+            iou_thrs: vec![0.5],
+            rec_thrs: (0..=100).map(|i| i as f64 / 100.0).collect(),
+            max_dets: vec![1, 10, 100],
+            area_rng: vec![[0.0, 1e10]],
+            use_cats: true,
+            iou_type: IouType::Bbox,
+            kpt_sigmas: Vec::new(),
+            use_area: true,
+        }
+    }
+
+    fn make_gt(rows: &[(u32, u32, [f64; 4], f64, bool)]) -> Instances {
+        let n = rows.len();
+        Instances {
+            ids: (1..=n as i64).collect(),
+            scores: vec![0.0; n],
+            areas: rows.iter().map(|r| r.3).collect(),
+            iscrowd: rows.iter().map(|r| r.4).collect(),
+            ignore: rows.iter().map(|r| r.4).collect(),
+            lvis_mark: Vec::new(),
+            bboxes: Vec::new(),
+            img_slot: rows.iter().map(|r| r.0).collect(),
+            cat_slot: rows.iter().map(|r| r.1).collect(),
+            geom: GeomStore::Bboxes(rows.iter().map(|r| r.2).collect()),
+        }
+    }
+
+    fn make_dt(rows: &[(u32, u32, [f64; 4], f64)]) -> Instances {
+        let n = rows.len();
+        Instances {
+            ids: (1..=n as i64).collect(),
+            scores: rows.iter().map(|r| r.3).collect(),
+            areas: rows.iter().map(|r| r.2[2] * r.2[3]).collect(),
+            iscrowd: Vec::new(),
+            ignore: Vec::new(),
+            lvis_mark: Vec::new(),
+            bboxes: Vec::new(),
+            img_slot: rows.iter().map(|r| r.0).collect(),
+            cat_slot: rows.iter().map(|r| r.1).collect(),
+            geom: GeomStore::Bboxes(rows.iter().map(|r| r.2).collect()),
+        }
+    }
+
+    /// Textbook pycocotools-style accumulation over an explicit per-(m, t)
+    /// dense TP/FP stream, used as the reference for [`Evaluator::accumulate_area`].
+    fn accumulate_reference(ev: &Evaluator) -> EvalResult {
+        let p = &ev.params;
+        let t_n = p.iou_thrs.len();
+        let r_n = p.rec_thrs.len();
+        let k_n = ev.n_groups;
+        let a_n = p.area_rng.len();
+        let m_n = p.max_dets.len();
+        let mut precision = vec![-1.0; t_n * r_n * k_n * a_n * m_n];
+        let mut recall = vec![-1.0; t_n * k_n * a_n * m_n];
+        let mut scores = vec![-1.0; t_n * r_n * k_n * a_n * m_n];
+        let max_det_all = p.max_dets.last().copied().unwrap_or(0);
+
+        for k in 0..k_n {
+            let mut work = Vec::new();
+            let mut keys = Vec::new();
+            for (img_slot, gr, dr) in RunJoin::new(ev.gt_groups.group(k), ev.dt_groups.group(k)) {
+                let mut cell = CatImage::empty();
+                ev.fill_cell(img_slot, gr, dr, max_det_all, &mut cell, &mut keys);
+                work.push(cell);
+            }
+            for a in 0..a_n {
+                let mut matches = Vec::with_capacity(work.len());
+                let mut npig = 0usize;
+                for ci in &work {
+                    let mut mm = ImgMatch::default();
+                    let mut scratch = MatchScratch::default();
+                    ev.evaluate_img_into(ci, a, &mut mm, &mut scratch, false);
+                    npig += mm.n_non_ignore as usize;
+                    matches.push(mm);
+                }
+                if npig == 0 {
+                    continue;
+                }
+                for (m, &max_det) in p.max_dets.iter().enumerate() {
+                    let mut dets: Vec<(f64, usize, usize)> = Vec::new();
+                    for (img_i, ci) in work.iter().enumerate() {
+                        for (d, &src) in ci.dt_idx.iter().take(max_det).enumerate() {
+                            dets.push((ev.dt.scores[src as usize], img_i, d));
+                        }
+                    }
+                    dets.sort_by(|a, b| cmp_desc_score(a.0, b.0));
+                    for t in 0..t_n {
+                        let nd = dets.len();
+                        let mut tp_cum = Vec::with_capacity(nd);
+                        let mut fp_cum = Vec::with_capacity(nd);
+                        let (mut tp, mut fp) = (0.0f64, 0.0f64);
+                        for &(_, img_i, d) in &dets {
+                            match matches[img_i].outcome_at(d, t) {
+                                TRUE_POSITIVE => tp += 1.0,
+                                FALSE_POSITIVE => fp += 1.0,
+                                _ => {}
+                            }
+                            tp_cum.push(tp);
+                            fp_cum.push(fp);
+                        }
+                        let rc: Vec<f64> = tp_cum.iter().map(|&v| v / npig as f64).collect();
+                        let mut pr: Vec<f64> = tp_cum
+                            .iter()
+                            .zip(&fp_cum)
+                            .map(|(&tv, &fv)| tv / (fv + tv + EPS))
+                            .collect();
+                        for i in (1..nd).rev() {
+                            if pr[i] > pr[i - 1] {
+                                pr[i - 1] = pr[i];
+                            }
+                        }
+                        recall[((t * k_n + k) * a_n + a) * m_n + m] =
+                            if nd > 0 { rc[nd - 1] } else { 0.0 };
+                        for (ri, &rthr) in p.rec_thrs.iter().enumerate() {
+                            let idx = rc.partition_point(|&r| r < rthr);
+                            let slot = (((t * r_n + ri) * k_n + k) * a_n + a) * m_n + m;
+                            if idx < nd {
+                                precision[slot] = pr[idx];
+                                scores[slot] = dets[idx].0;
+                            } else {
+                                precision[slot] = 0.0;
+                                scores[slot] = 0.0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        EvalResult {
+            counts: [t_n, r_n, k_n, a_n, m_n],
+            precision,
+            recall,
+            scores,
+            category_slots: None,
+        }
+    }
+
+    #[test]
+    fn accumulate_area_matches_reference_across_max_dets_and_thresholds() {
+        let mut seed = 4242u64;
+        let mut next = |m: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+        let mut gts = Vec::new();
+        let mut dts = Vec::new();
+        for img in 0..8u32 {
+            for cat in 0..3u32 {
+                let n_gt = 2 + next(5) as usize;
+                for _ in 0..n_gt {
+                    let x = next(80) as f64;
+                    let y = next(80) as f64;
+                    let w = 10.0 + next(20) as f64;
+                    let h = 10.0 + next(20) as f64;
+                    gts.push((img, cat, [x, y, w, h], w * h, next(6) == 0));
+                }
+                let n_dt = 10 + next(18) as usize;
+                for _ in 0..n_dt {
+                    let x = next(80) as f64;
+                    let y = next(80) as f64;
+                    let w = 10.0 + next(20) as f64;
+                    let h = 10.0 + next(20) as f64;
+                    let sc = (next(15) as f64) / 15.0;
+                    dts.push((img, cat, [x, y, w, h], sc));
+                }
+            }
+        }
+        for max_dets in [vec![0, 1, 1, 100], vec![100, 10], vec![1, 10, 100]] {
+            for iou_thrs in [
+                vec![],
+                vec![0.5],
+                (0..10).map(|i| 0.5 + 0.05 * i as f64).collect::<Vec<_>>(),
+            ] {
+                let mut params = synthetic_params(8, 3);
+                params.max_dets = max_dets.clone();
+                params.iou_thrs = iou_thrs.clone();
+                params.area_rng = vec![[0.0, 1e10], [0.0, 300.0], [300.0, 1e10]];
+                let ev = Evaluator::new(params, make_gt(&gts), make_dt(&dts));
+                let (actual, _) = ev.run(false);
+                let expected = accumulate_reference(&ev);
+                assert_eq!(actual.counts, expected.counts);
+                let same = |a: &[f64], b: &[f64]| {
+                    a.len() == b.len()
+                        && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+                };
+                assert!(
+                    same(&actual.precision, &expected.precision),
+                    "precision max_dets={max_dets:?} t_n={}",
+                    iou_thrs.len()
+                );
+                assert!(
+                    same(&actual.recall, &expected.recall),
+                    "recall max_dets={max_dets:?} t_n={}",
+                    iou_thrs.len()
+                );
+                assert!(
+                    same(&actual.scores, &expected.scores),
+                    "scores max_dets={max_dets:?} t_n={}",
+                    iou_thrs.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn many_ground_truths_exercise_non_bitmask_matcher_paths() {
+        // > 64 ground truths in a single image forces the Vec<bool> matcher
+        // branches for both t_n == 1 and t_n > 1. Verify bit-identical
+        // precision, recall, scores, dt_matches, and dt_ignore against
+        // single-threshold runs.
+        let mut seed = 9001u64;
+        let mut next = |m: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+        let mut gts = Vec::new();
+        let mut dts = Vec::new();
+        for g in 0..150usize {
+            let x = (g % 15) as f64 * 12.0;
+            let y = (g / 15) as f64 * 12.0;
+            let crowd = g % 11 == 0;
+            // Mix areas so some GTs are ignored by area range.
+            let s = if g % 7 == 0 { 4.0 } else { 10.0 };
+            gts.push((0u32, 0u32, [x, y, s, s], s * s, crowd));
+        }
+        for d in 0..180usize {
+            let g = d % 150;
+            let x = (g % 15) as f64 * 12.0 + (next(5) as f64) * 0.5;
+            let y = (g / 15) as f64 * 12.0 + (next(5) as f64) * 0.5;
+            let s = 9.0 + (next(3) as f64);
+            let score = (180 - d / 2) as f64 / 180.0;
+            dts.push((0u32, 0u32, [x, y, s, s], score));
+        }
+        let thrs: Vec<f64> = (0..10).map(|i| 0.5 + 0.05 * i as f64).collect();
+        let mut p_all = synthetic_params(1, 1);
+        p_all.iou_thrs = thrs.clone();
+        p_all.max_dets = vec![200];
+        p_all.area_rng = vec![[50.0, 1e6]];
+        let (res_all, imgs_all) =
+            Evaluator::new(p_all, make_gt(&gts), make_dt(&dts)).run(true);
+        let ei_all = imgs_all[0].as_ref().unwrap().clone();
+        let d_n = ei_all.dt_ids.len();
+
+        for (t, &thr) in thrs.iter().enumerate() {
+            let mut p_one = synthetic_params(1, 1);
+            p_one.iou_thrs = vec![thr];
+            p_one.max_dets = vec![200];
+            p_one.area_rng = vec![[50.0, 1e6]];
+            let (res_one, imgs_one) =
+                Evaluator::new(p_one, make_gt(&gts), make_dt(&dts)).run(true);
+            let ei_one = imgs_one[0].as_ref().unwrap().clone();
+            assert_eq!(ei_all.dt_matches[t * d_n..(t + 1) * d_n], ei_one.dt_matches[..]);
+            assert_eq!(ei_all.dt_ignore[t * d_n..(t + 1) * d_n], ei_one.dt_ignore[..]);
+            let r_n = res_one.counts[1];
+            assert_eq!(
+                res_all.precision[t * r_n..(t + 1) * r_n],
+                res_one.precision[..]
+            );
+            assert_eq!(res_all.scores[t * r_n..(t + 1) * r_n], res_one.scores[..]);
+            assert_eq!(res_all.recall[t], res_one.recall[0]);
+        }
     }
 }

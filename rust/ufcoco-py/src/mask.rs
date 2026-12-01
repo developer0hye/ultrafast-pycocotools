@@ -8,18 +8,30 @@
 use numpy::ndarray::{Array1, Array2, Array3, ShapeBuilder};
 use numpy::{IntoPyArray, PyArray2, PyArray3, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
-use ufcoco_core::rle::{self, Rle};
+use rayon::prelude::*;
+use ufcoco_core::rle::{self, Rle, RleEncoder};
 
 /// Build the `{"size": [h, w], "counts": b"..."}` dict pycocotools returns.
 ///
 /// `counts` must be `bytes`: downstream code decodes it, and handing back a
 /// `str` is the single most common way a drop-in replacement breaks callers.
 pub fn rle_to_dict<'py>(py: Python<'py>, r: &Rle) -> PyResult<Bound<'py, PyDict>> {
+    rle_bytes_to_dict(py, r.h, r.w, &r.to_string())
+}
+
+#[inline]
+fn rle_bytes_to_dict<'py>(
+    py: Python<'py>,
+    h: u32,
+    w: u32,
+    counts: &[u8],
+) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
-    d.set_item("size", vec![r.h as u64, r.w as u64])?;
-    d.set_item("counts", PyBytes::new(py, &r.to_string()))?;
+    d.set_item(intern!(py, "size"), [h as u64, w as u64])?;
+    d.set_item(intern!(py, "counts"), PyBytes::new(py, counts))?;
     Ok(d)
 }
 
@@ -66,6 +78,134 @@ fn rles_from_seq(objs: &Bound<'_, PyAny>) -> PyResult<Vec<Rle>> {
     Ok(out)
 }
 
+/// Encode a batch of planes `i0..i1` (`1 <= i1 - i0 <= 8`) from a C-contiguous
+/// `(h, w, n)` array using 16x8 L1-resident tiles streamed into [`RleEncoder`]s.
+fn encode_c_planes(
+    data: &[u8],
+    h: usize,
+    w: usize,
+    n: usize,
+    i0: usize,
+    i1: usize,
+) -> Vec<Vec<u8>> {
+    const STRIP: usize = 8;
+    const YBLOCK: usize = 16;
+    let batch = i1 - i0;
+    debug_assert!((1..=8).contains(&batch));
+    let mut encoders: Vec<RleEncoder> = (0..batch).map(|_| RleEncoder::new()).collect();
+    let mut strip = vec![0u8; batch * STRIP * h];
+    let mut tile = [[[0u8; YBLOCK]; STRIP]; 8];
+    let h_full = (h / YBLOCK) * YBLOCK;
+
+    for x0 in (0..w).step_by(STRIP) {
+        let cols = (w - x0).min(STRIP);
+        let plane_stride = cols * h;
+        if cols == STRIP {
+            // Transpose 16x8 blocks inside a 1 KiB stack tile and flush
+            // 16-byte contiguous column segments into `strip`.
+            for y0 in (0..h_full).step_by(YBLOCK) {
+                for dy in 0..YBLOCK {
+                    let row_base = ((y0 + dy) * w + x0) * n + i0;
+                    for dx in 0..STRIP {
+                        let px = &data[row_base + dx * n..row_base + dx * n + batch];
+                        for b in 0..batch {
+                            tile[b][dx][dy] = px[b];
+                        }
+                    }
+                }
+                for b in 0..batch {
+                    let dst_plane = &mut strip[b * plane_stride..(b + 1) * plane_stride];
+                    for dx in 0..STRIP {
+                        let off = dx * h + y0;
+                        dst_plane[off..off + YBLOCK].copy_from_slice(&tile[b][dx]);
+                    }
+                }
+            }
+            for y in h_full..h {
+                let row_base = (y * w + x0) * n + i0;
+                for dx in 0..STRIP {
+                    let px = &data[row_base + dx * n..row_base + dx * n + batch];
+                    let col_off = dx * h + y;
+                    for b in 0..batch {
+                        strip[b * plane_stride + col_off] = px[b];
+                    }
+                }
+            }
+        } else {
+            for y in 0..h {
+                let row_base = (y * w + x0) * n + i0;
+                for dx in 0..cols {
+                    let px = &data[row_base + dx * n..row_base + dx * n + batch];
+                    let col_off = dx * h + y;
+                    for b in 0..batch {
+                        strip[b * plane_stride + col_off] = px[b];
+                    }
+                }
+            }
+        }
+        for (b, enc) in encoders.iter_mut().enumerate() {
+            enc.push_slice(&strip[b * plane_stride..(b + 1) * plane_stride]);
+        }
+    }
+    encoders
+        .into_iter()
+        .map(|enc| {
+            let cnts = enc.finish();
+            let mut s = Vec::new();
+            rle::encode_counts_to_string(&cnts, &mut s);
+            s
+        })
+        .collect()
+}
+
+/// Immutable view of a non-empty 3-D strided `(h, w, n)` byte array, valid for
+/// the lifetime of the `PyReadonlyArrayDyn` borrow.
+struct StridedMask {
+    ptr: *const u8,
+    h: usize,
+    w: usize,
+    sy: isize,
+    sx: isize,
+    si: isize,
+}
+
+// SAFETY: The caller holds the GIL and an immutable `PyReadonlyArrayDyn` borrow
+// for the entire duration of the parallel read; no thread mutates the buffer.
+unsafe impl Sync for StridedMask {}
+
+impl StridedMask {
+    fn encode_plane(&self, i: usize, col_buf: &mut Vec<u8>) -> Vec<u8> {
+        let mut enc = RleEncoder::new();
+        let h = self.h;
+        let w = self.w;
+        let sy = self.sy;
+        let sx = self.sx;
+        // SAFETY: `0 <= i < n`, `0 <= x < w`, `0 <= y < h` are guaranteed by
+        // `ArrayViewD`'s shape and strides for non-empty arrays.
+        let plane_ptr = unsafe { self.ptr.offset(i as isize * self.si) };
+        if sy == 1 {
+            for x in 0..w {
+                let col =
+                    unsafe { std::slice::from_raw_parts(plane_ptr.offset(x as isize * sx), h) };
+                enc.push_slice(col);
+            }
+        } else {
+            col_buf.resize(h, 0);
+            for x in 0..w {
+                let col_ptr = unsafe { plane_ptr.offset(x as isize * sx) };
+                for (y, dst) in col_buf.iter_mut().enumerate() {
+                    *dst = unsafe { *col_ptr.offset(y as isize * sy) };
+                }
+                enc.push_slice(col_buf);
+            }
+        }
+        let cnts = enc.finish();
+        let mut s = Vec::new();
+        rle::encode_counts_to_string(&cnts, &mut s);
+        s
+    }
+}
+
 #[pyfunction]
 pub fn encode<'py>(
     py: Python<'py>,
@@ -78,34 +218,101 @@ pub fn encode<'py>(
         ));
     }
     let (h, w, n) = (arr.shape()[0], arr.shape()[1], arr.shape()[2]);
+    let (h32, w32) = (h as u32, w as u32);
     let out = PyList::empty(py);
+    if n == 0 {
+        return Ok(out);
+    }
+    if h == 0 || w == 0 {
+        for _ in 0..n {
+            out.append(rle_bytes_to_dict(py, h32, w32, b"0")?)?;
+        }
+        return Ok(out);
+    }
+
+    let plane_len = h * w;
+    let threads = rayon::current_num_threads();
+    let parallel = n >= 2 && plane_len * n >= 65_536 && threads > 1;
+
     // Reversing the axes makes Fortran-contiguous storage standard layout.
     // Borrow it directly; D-FINE/TorchMetrics already provide this layout.
     let fortran = arr.view().reversed_axes();
     if let Some(data) = fortran.as_slice() {
-        let plane_len = h * w;
-        for i in 0..n {
-            let r = Rle::encode(
-                &data[i * plane_len..(i + 1) * plane_len],
-                h as u32,
-                w as u32,
-            );
-            out.append(rle_to_dict(py, &r)?)?;
+        if parallel {
+            let encoded: Vec<Vec<u8>> = (0..n)
+                .into_par_iter()
+                .map_init(
+                    || Vec::with_capacity(256),
+                    |cnts, i| {
+                        Rle::encode_into(&data[i * plane_len..(i + 1) * plane_len], cnts);
+                        let mut s = Vec::new();
+                        rle::encode_counts_to_string(cnts, &mut s);
+                        s
+                    },
+                )
+                .collect();
+            for s in &encoded {
+                out.append(rle_bytes_to_dict(py, h32, w32, s)?)?;
+            }
+        } else {
+            let mut cnts = Vec::with_capacity(256);
+            let mut s = Vec::new();
+            for i in 0..n {
+                Rle::encode_into(&data[i * plane_len..(i + 1) * plane_len], &mut cnts);
+                rle::encode_counts_to_string(&cnts, &mut s);
+                out.append(rle_bytes_to_dict(py, h32, w32, &s)?)?;
+            }
         }
         return Ok(out);
     }
-    let mut buf = vec![0u8; h * w];
-    for i in 0..n {
-        // Column-major serialisation, which is the order RLE counts run in.
-        // Reading through ndarray indexing keeps this correct for C-order
-        // input too, where pycocotools would simply refuse.
-        for x in 0..w {
-            for y in 0..h {
-                buf[x * h + y] = arr[[y, x, i]];
+
+    // Standard C-contiguous `(h, w, n)` layout: stream L1-resident column
+    // strips directly into RLE encoders without allocating a full transpose.
+    if let Some(data) = arr.as_slice() {
+        let encoded: Vec<Vec<u8>> = if parallel {
+            let batch = n.div_ceil(threads).clamp(1, 8);
+            let ranges: Vec<(usize, usize)> = (0..n)
+                .step_by(batch)
+                .map(|i0| (i0, (i0 + batch).min(n)))
+                .collect();
+            ranges
+                .into_par_iter()
+                .flat_map(|(i0, i1)| encode_c_planes(data, h, w, n, i0, i1))
+                .collect()
+        } else {
+            let mut all = Vec::with_capacity(n);
+            for i0 in (0..n).step_by(8) {
+                all.extend(encode_c_planes(data, h, w, n, i0, (i0 + 8).min(n)));
             }
+            all
+        };
+        for s in &encoded {
+            out.append(rle_bytes_to_dict(py, h32, w32, s)?)?;
         }
-        let r = Rle::encode(&buf, h as u32, w as u32);
-        out.append(rle_to_dict(py, &r)?)?;
+        return Ok(out);
+    }
+
+    // General strided `(h, w, n)` layout (e.g. sliced or reversed views).
+    let strides = arr.strides();
+    let view = StridedMask {
+        ptr: arr.as_ptr(),
+        h,
+        w,
+        sy: strides[0],
+        sx: strides[1],
+        si: strides[2],
+    };
+    let encoded: Vec<Vec<u8>> = if parallel {
+        (0..n)
+            .into_par_iter()
+            .map_init(Vec::new, |col_buf, i| view.encode_plane(i, col_buf))
+            .collect()
+    } else {
+        let mut col_buf = Vec::new();
+        (0..n).map(|i| view.encode_plane(i, &mut col_buf)).collect()
+    };
+    for s in &encoded {
+        out.append(rle_bytes_to_dict(py, h32, w32, s)?)?;
     }
     Ok(out)
 }

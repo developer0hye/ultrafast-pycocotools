@@ -12,6 +12,10 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
+## 0.1.19 compared with 0.1.18
+
+- [Engine, compact loader, sweep and mask-encoding optimizations](v0119-optimizations.md) compares the 0.1.19 optimizations against 0.1.18 on Apple M2 across COCO-scale file evaluation, `batch_metrics.py` and `mask_encode.py`.
+
 ## 0.1.18 compared with 0.1.17
 
 - [Sparse LVIS curves and COCO mask input](sparse-lvis-mask-input.md) measures both summary-only and full-curve consumers on Intel and Apple Silicon.
