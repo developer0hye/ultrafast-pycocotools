@@ -12,6 +12,10 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
+## 0.1.20 compared with 0.1.19
+
+- [Boundary, keypoint, RLE, score-ordered matching and compact LVIS optimizations](v0120-optimizations.md) compares 0.1.20 against 0.1.19 across all eight real COCO val2017, full-scale boundary and LVIS workloads on Apple M2 (and CI runners).
+
 ## 0.1.19 compared with 0.1.18
 
 - [Engine, compact loader, sweep and mask-encoding optimizations](v0119-optimizations.md) compares 0.1.19 against 0.1.18 across real COCO val2017, boundary and LVIS CI runs (`ubuntu-latest` and `macos-latest`) plus Apple M2 synthetic, `batch_metrics.py` and `mask_encode.py` measurements.

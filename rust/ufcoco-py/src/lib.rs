@@ -406,17 +406,17 @@ impl BuiltMasks {
 }
 
 /// An empty `Instances` sized for `n` annotations of `iou_type`.
-fn new_instances(n: usize, iou_type: IouType) -> Instances {
-    new_instances_with_geom(n, new_geometry(n, iou_type))
+fn new_instances(n: usize, iou_type: IouType, boundary_dilation: f64) -> Instances {
+    new_instances_with_geom(n, new_geometry(n, iou_type, boundary_dilation))
 }
 
-fn new_geometry(n: usize, iou_type: IouType) -> GeomStore {
+fn new_geometry(n: usize, iou_type: IouType, boundary_dilation: f64) -> GeomStore {
     match iou_type {
         IouType::Bbox => GeomStore::Bboxes(Vec::with_capacity(n)),
         IouType::Segm => GeomStore::Masks(Vec::new()),
-        IouType::Boundary => GeomStore::Boundaries {
-            masks: Vec::new(),
-            boundaries: Vec::new(),
+        IouType::Boundary => GeomStore::LazyBoundaries {
+            masks: Box::new(GeomStore::Masks(Vec::new())),
+            dilation_ratio: boundary_dilation,
         },
         IouType::Keypoints => GeomStore::Keypoints {
             offsets: Vec::new(),
@@ -455,6 +455,9 @@ fn instance_groups(instances: &Instances, use_cats: bool) -> GroupSet {
 fn attach_masks(geom: &mut GeomStore, built: BuiltMasks) {
     match geom {
         GeomStore::Masks(v) => *v = built.masks,
+        GeomStore::LazyBoundaries { masks, .. } => {
+            *masks = Box::new(GeomStore::Masks(built.masks));
+        }
         GeomStore::Boundaries {
             masks: ms,
             boundaries,
@@ -547,9 +550,8 @@ fn extract_both(
     let keys = Keys::new(py);
     let timings: Arc<ExtractTimings> = Arc::default();
     let needs_mask = matches!(iou_type, IouType::Segm | IouType::Boundary);
-    let want_boundary = iou_type == IouType::Boundary;
-    let mut gt = new_instances(gt_anns.len(), iou_type);
-    let mut dt = new_instances(dt_anns.len(), iou_type);
+    let mut gt = new_instances(gt_anns.len(), iou_type, boundary_dilation);
+    let mut dt = new_instances(dt_anns.len(), iou_type, boundary_dilation);
     // Every annotation contributes exactly one raw segmentation when masks are
     // in play, so this is where the worker's output splits.
     let gt_mask_count = if needs_mask { gt_anns.len() } else { 0 };
@@ -565,7 +567,7 @@ fn extract_both(
         let worker = scope.spawn(move || {
             rasterise_chunks(
                 rx_raw,
-                want_boundary,
+                false,
                 boundary_dilation,
                 &worker_timings,
                 mask_count,
@@ -860,6 +862,7 @@ impl Evaluator {
             boundary_dilation,
         )?;
         let mask_geometry = matches!(it, IouType::Segm | IouType::Boundary);
+        let opposing_dt_groups = mask_geometry || it == IouType::Keypoints;
         // Geometry extraction reads each row's slots again; bbox needs them once.
         let slot_column = |source: &compact::CompactBbox| {
             (it != IouType::Bbox).then(|| source.slots(&img_map, &cat_map))
@@ -875,7 +878,7 @@ impl Evaluator {
         if let Some(source) = compact_gt {
             let source = &*source;
             gt = if it == IouType::Bbox {
-                py.detach(|| source.instances(true, |index| source.slot(index, &img_map, &cat_map)))
+                py.detach(|| source.instances_from_maps(true, &img_map, &cat_map))
             } else {
                 let slots = gt_slots.as_deref().expect("slots for geometry extraction");
                 py.detach(|| {
@@ -896,14 +899,12 @@ impl Evaluator {
             };
         }
         let gt_groups =
-            (mask_geometry && compact_dt.is_some()).then(|| instance_groups(&gt, use_cats));
+            (opposing_dt_groups && compact_dt.is_some()).then(|| instance_groups(&gt, use_cats));
         drop(gt_slots);
         if let Some(source) = compact_dt {
             let source = &*source;
             dt = if it == IouType::Bbox {
-                py.detach(|| {
-                    source.instances(false, |index| source.slot(index, &img_map, &cat_map))
-                })
+                py.detach(|| source.instances_from_maps(false, &img_map, &cat_map))
             } else {
                 let slots = dt_slots.as_deref().expect("slots for geometry extraction");
                 py.detach(|| {
