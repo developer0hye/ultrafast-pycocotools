@@ -855,6 +855,42 @@ def test_fast_compact_loader_parallel_gt_and_dt_and_damaged_gt(tmp_path):
         digests.append(json.loads(proc.stdout.strip()))
     assert digests[0] == digests[1] == digests[2]
 
+    # GT file > 4 MiB where "annotations" is small and precedes a large
+    # "images" array: parallel split targets land past `]` inside "images",
+    # exercising the sequential fast retry path without losing any annotations.
+    gt_before_big_images = tmp_path / 'gt_before_big_images.json'
+    small_anns = build_gt(list(range(1, 51)))['annotations']
+    big_images = [
+        {'id': i, 'width': 640, 'height': 480, 'file_name': f'img_{i:06d}_{"x" * 60}.jpg'}
+        for i in range(1, 45_001)
+    ]
+    gt_before_big_images.write_text(
+        json.dumps({
+            'annotations': small_anns,
+            'images': big_images,
+            'categories': [{'id': c, 'name': f'c{c}'} for c in range(1, 6)],
+        })
+    )
+    assert gt_before_big_images.stat().st_size >= (1 << 22)
+    for threads in ('1', '2'):
+        env = dict(os.environ, RAYON_NUM_THREADS=threads)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                '-c',
+                'import sys, ultrafast_pycocotools as ufc\n'
+                'g = ufc.COCO(sys.argv[1], verbose=False)\n'
+                'assert g._compact is not None\n'
+                'assert len(g.anns) == 50 and len(g.imgs) == 45000\n',
+                str(gt_before_big_images),
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0
+
     # Damaged GT files must raise JSONDecodeError / ValueError just like json.load.
     for name, content in [
         ('missing_anns.json', '{"images": [], "categories": []}'),

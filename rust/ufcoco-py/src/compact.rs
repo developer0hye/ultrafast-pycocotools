@@ -1410,9 +1410,7 @@ fn fast_gt_dataset(
     }
     p = skip_whitespace(raw, p + 1);
     let mut fields: Vec<(&str, usize, usize, bool)> = Vec::new();
-    let mut ann_range: Option<(usize, usize)> = None;
-    let mut inline_columns: Option<Columns> = None;
-    let can_parallel = rayon::current_num_threads() >= 2;
+    let mut columns: Option<Columns> = None;
     loop {
         if raw.get(p) == Some(&b'}') {
             if skip_whitespace(raw, p + 1) != raw.len() {
@@ -1429,41 +1427,29 @@ fn fast_gt_dataset(
         p = skip_whitespace(raw, p + 1);
         let is_ann = key_bytes == b"annotations";
         let val_end = if is_ann {
-            if ann_range.is_some() || inline_columns.is_some() || raw.get(p) != Some(&b'[') {
+            if columns.is_some() || raw.get(p) != Some(&b'[') {
                 return None;
             }
-            if can_parallel && raw.len().saturating_sub(p) >= PARALLEL_RESULTS_BYTES {
-                let end = scan_json_value_end(raw, p)?;
-                ann_range = Some((p, end));
-                end
-            } else {
-                // Single-pass parse avoids scanning `"annotations"` twice on
-                // single-thread runs and files below the parallel threshold.
-                let first = skip_whitespace(raw, p + 1);
-                let (cols, end) = py.detach(|| -> Option<(Columns, usize)> {
-                    if raw.get(first) == Some(&b']') {
-                        return Some((
-                            ColumnBuilder::new(false, raw.as_ptr() as usize, segm_spans).finish(),
-                            first + 1,
-                        ));
-                    }
-                    if raw.get(first) != Some(&b'{') {
-                        return None;
-                    }
-                    let (builder, end_pos) = parse_record_chunk(
-                        raw,
-                        first,
-                        None,
-                        raw.len(),
-                        raw.as_ptr() as usize,
-                        false,
-                        segm_spans,
-                    )?;
-                    Some((builder.finish(), end_pos))
-                })?;
-                inline_columns = Some(cols);
-                end
-            }
+            // Parse `"annotations"` directly (in parallel when large and
+            // multi-threaded, otherwise single-pass) without pre-scanning the
+            // whole array to find `]`: `parse_array_slice` returns the exact
+            // closing bracket offset, and any split that lands past `]` falls
+            // back to the sequential fast pass cleanly.
+            let first = skip_whitespace(raw, p + 1);
+            let (cols, end) = py.detach(|| -> Option<(Columns, usize)> {
+                if raw.get(first) == Some(&b']') {
+                    return Some((
+                        ColumnBuilder::new(false, raw.as_ptr() as usize, segm_spans).finish(),
+                        first + 1,
+                    ));
+                }
+                if raw.get(first) != Some(&b'{') {
+                    return None;
+                }
+                parse_array_slice(raw, first, raw.len(), false, segm_spans)
+            })?;
+            columns = Some(cols);
+            end
         } else {
             scan_json_value_end(raw, p)?
         };
@@ -1480,23 +1466,7 @@ fn fast_gt_dataset(
             _ => return None,
         }
     }
-    let columns = if let Some(cols) = inline_columns {
-        cols
-    } else {
-        let (ann_start, ann_end) = ann_range?;
-        let first = skip_whitespace(raw, ann_start + 1);
-        py.detach(|| -> Option<Columns> {
-            if raw.get(first) == Some(&b']') {
-                return (first + 1 == ann_end)
-                    .then(|| ColumnBuilder::new(false, raw.as_ptr() as usize, segm_spans).finish());
-            }
-            if raw.get(first) != Some(&b'{') {
-                return None;
-            }
-            let (cols, parsed_end) = parse_array_slice(raw, first, ann_end, false, segm_spans)?;
-            (parsed_end == ann_end).then_some(cols)
-        })?
-    };
+    let columns = columns?;
 
     let metadata = PyDict::new(py);
     let mut memo = HashMap::with_capacity(64);

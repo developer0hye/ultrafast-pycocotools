@@ -295,27 +295,45 @@ impl RleEncoder {
     }
 
     #[inline]
+    pub fn push_zeros(&mut self, n: u32) {
+        if n == 0 {
+            return;
+        }
+        if self.p != 0 {
+            self.cnts.push(self.c);
+            self.p = 0;
+            self.c = n;
+        } else {
+            self.c += n;
+        }
+    }
+
+    #[inline]
     pub fn push_slice(&mut self, mask: &[u8]) {
         let mut p = self.p;
         let mut c = self.c;
         let mut blocks = mask.chunks_exact(32);
-        let mut tmp = [0u32; 33];
         for block in &mut blocks {
             if block == [p; 32] {
                 c += 32;
                 continue;
             }
-            // Branchless transition extraction avoids 50/50 mispredictions on
-            // noisy masks while keeping exact raw-byte equality semantics.
-            let mut n = 0usize;
-            for &t in block {
-                let changed = t != p;
-                tmp[n] = c;
-                n += changed as usize;
-                c = if changed { 1 } else { c + 1 };
-                p = t;
+            // Build a 32-bit mask of byte transitions so sparse blocks only
+            // execute one iteration per transition with exact raw-byte equality.
+            let mut diff = u32::from(block[0] != p);
+            for i in 1..32 {
+                diff |= u32::from(block[i] != block[i - 1]) << i;
             }
-            self.cnts.extend_from_slice(&tmp[..n]);
+            let mut last = 0u32;
+            while diff != 0 {
+                let idx = diff.trailing_zeros();
+                self.cnts.push(c + (idx - last));
+                c = 0;
+                last = idx;
+                diff &= diff - 1;
+            }
+            c += 32 - last;
+            p = block[31];
         }
         for &t in blocks.remainder() {
             if t != p {
@@ -1419,49 +1437,115 @@ pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
     if h == 0 || w == 0 {
         return rle.clone();
     }
+    let npix = h * w;
+    // Locate the first and last foreground pixels directly from the run array
+    // so exterior zero columns are never decoded, scanned, or re-encoded.
+    let mut p = 0usize;
+    let mut v = 0u8;
+    let mut min_p = usize::MAX;
+    let mut max_p = 0usize;
+    let mut canonical = !rle.cnts.is_empty();
+    for (i, &c) in rle.cnts.iter().enumerate() {
+        let c = c as usize;
+        if i > 0 && c == 0 {
+            canonical = false;
+        }
+        let raw_end = p.saturating_add(c);
+        if raw_end > npix {
+            canonical = false;
+        }
+        let end = raw_end.min(npix);
+        if v == 1 && end > p {
+            if min_p == usize::MAX {
+                min_p = p;
+            }
+            max_p = end;
+        }
+        p = end;
+        v ^= 1;
+        if p == npix && i + 1 < rle.cnts.len() {
+            canonical = false;
+        }
+    }
+    if p != npix {
+        canonical = false;
+    }
+    if min_p == usize::MAX {
+        return Rle {
+            h: rle.h,
+            w: rle.w,
+            cnts: vec![npix as u32],
+        };
+    }
     let img_diag = ((h * h + w * w) as f64).sqrt();
     let radius = ((dilation_ratio * img_diag).round() as usize).max(1);
-    let mut mask = rle.decode();
+    let first = min_p / h;
+    let end = (max_p - 1) / h + 1;
     // Repeating a 3x3 erosion r times keeps a pixel exactly when the
     // entire (2r+1)-square around it is foreground, including the zero
-    // exterior. No such square fits for a larger radius.
-    if radius <= (h.min(w) - 1) / 2 {
-        let side = radius * 2 + 1;
-        let inner = h - 2 * radius;
-        // An all-zero column cannot belong to any surviving square.
-        // Starting the horizontal streaks at zero at the first occupied
-        // column therefore gives the same erosion as scanning the full image.
-        let mut occupied = mask
-            .chunks_exact(h)
-            .enumerate()
-            .filter(|(_, column)| column.contains(&1));
-        let Some((first, _)) = occupied.next() else {
-            return Rle::encode(&mask, rle.h, rle.w);
-        };
-        let end = occupied.next_back().map_or(first + 1, |(last, _)| last + 1);
-        let mut across = vec![0usize; inner];
-        let mask = &mut mask[first * h..end * h];
-        for x in 0..end - first {
-            let column = &mask[x * h..(x + 1) * h];
-            let mut zeros = column[..side - 1].iter().filter(|&&v| v == 0).count();
-            for (y, streak) in across.iter_mut().enumerate() {
-                zeros += usize::from(column[y + side - 1] == 0);
-                *streak = if zeros == 0 { *streak + 1 } else { 0 };
-                zeros -= usize::from(column[y] == 0);
-            }
-            if x >= side - 1 {
-                // This center column has already been read. Future windows
-                // use its vertical result through 'across', never its pixels.
-                let start = (x - radius) * h + radius;
-                for (pixel, &streak) in mask[start..start + inner].iter_mut().zip(&across) {
-                    if streak >= side {
-                        *pixel = 0;
-                    }
+    // exterior. No such square fits when the canvas or occupied column span
+    // is narrower than `2 * radius + 1`.
+    if radius > (h.min(w) - 1) / 2 || end - first < radius * 2 + 1 {
+        if canonical {
+            return Rle {
+                h: rle.h,
+                w: rle.w,
+                cnts: tight(rle.cnts.clone()),
+            };
+        }
+        let mask = rle.decode();
+        return Rle::encode(&mask, rle.h, rle.w);
+    }
+    let side = radius * 2 + 1;
+    let inner = h - 2 * radius;
+    let start_pix = first * h;
+    let end_pix = end * h;
+    let mut sub = vec![0u8; end_pix - start_pix];
+    // Decode only the active columns `[first, end)` directly into `sub`.
+    let mut p = 0usize;
+    let mut v = 0u8;
+    for &c in &rle.cnts {
+        let next = p.saturating_add(c as usize).min(npix);
+        if v == 1 && next > start_pix && p < end_pix {
+            let lo = p.max(start_pix) - start_pix;
+            let hi = next.min(end_pix) - start_pix;
+            sub[lo..hi].fill(1);
+        }
+        p = next;
+        v ^= 1;
+        if p >= end_pix {
+            break;
+        }
+    }
+    let mut across = vec![0usize; inner];
+    for x in 0..end - first {
+        let column = &sub[x * h..(x + 1) * h];
+        let mut zeros = column[..side - 1].iter().filter(|&&v| v == 0).count();
+        for (y, streak) in across.iter_mut().enumerate() {
+            zeros += usize::from(column[y + side - 1] == 0);
+            *streak = if zeros == 0 { *streak + 1 } else { 0 };
+            zeros -= usize::from(column[y] == 0);
+        }
+        if x >= side - 1 {
+            // This center column has already been read. Future windows
+            // use its vertical result through 'across', never its pixels.
+            let start = (x - radius) * h + radius;
+            for (pixel, &streak) in sub[start..start + inner].iter_mut().zip(&across) {
+                if streak >= side {
+                    *pixel = 0;
                 }
             }
         }
     }
-    Rle::encode(&mask, rle.h, rle.w)
+    let mut enc = RleEncoder::with_buf(Vec::with_capacity(rle.cnts.len() + 16));
+    enc.push_zeros(start_pix as u32);
+    enc.push_slice(&sub);
+    enc.push_zeros((npix - end_pix) as u32);
+    Rle {
+        h: rle.h,
+        w: rle.w,
+        cnts: tight(enc.finish()),
+    }
 }
 
 #[cfg(test)]
@@ -2714,6 +2798,87 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Reference full-canvas boundary extraction for checking active-column
+    /// trimming, non-canonical run inputs, and `push_zeros`.
+    fn rle_to_boundary_reference(rle: &Rle, dilation_ratio: f64) -> Rle {
+        let (h, w) = (rle.h as usize, rle.w as usize);
+        if h == 0 || w == 0 {
+            return rle.clone();
+        }
+        let img_diag = ((h * h + w * w) as f64).sqrt();
+        let radius = ((dilation_ratio * img_diag).round() as usize).max(1);
+        let mut mask = rle.decode();
+        if radius <= (h.min(w) - 1) / 2 {
+            let side = radius * 2 + 1;
+            let inner = h - 2 * radius;
+            let mut across = vec![0usize; inner];
+            for x in 0..w {
+                let column = &mask[x * h..(x + 1) * h];
+                let mut zeros = column[..side - 1].iter().filter(|&&v| v == 0).count();
+                for (y, streak) in across.iter_mut().enumerate() {
+                    zeros += usize::from(column[y + side - 1] == 0);
+                    *streak = if zeros == 0 { *streak + 1 } else { 0 };
+                    zeros -= usize::from(column[y] == 0);
+                }
+                if x >= side - 1 {
+                    let start = (x - radius) * h + radius;
+                    for (pixel, &streak) in mask[start..start + inner].iter_mut().zip(&across) {
+                        if streak >= side {
+                            *pixel = 0;
+                        }
+                    }
+                }
+            }
+        }
+        Rle::encode(&mask, rle.h, rle.w)
+    }
+
+    #[test]
+    fn boundary_and_push_zeros_match_reference_on_edge_cases() {
+        let cases = [
+            // Empty / all-zero (canonical and non-canonical)
+            Rle::new(12, 16, vec![192]),
+            Rle::new(12, 16, vec![]),
+            Rle::new(12, 16, vec![0, 0, 192]),
+            // Starts at pixel 0, spans entire canvas
+            Rle::new(12, 16, vec![0, 192]),
+            // Non-canonical interior zero runs, truncated, overlong
+            Rle::new(12, 16, vec![12, 6, 0, 6, 168]),
+            Rle::new(12, 16, vec![24, 36]),
+            Rle::new(12, 16, vec![24, 36, 999]),
+            // Narrow 2-column mask (canonical and non-canonical)
+            Rle::new(20, 20, vec![100, 40, 260]),
+            Rle::new(20, 20, vec![100, 20, 0, 20, 260]),
+            // Wide mask with leading and trailing empty columns
+            Rle::new(20, 30, vec![60, 100, 40, 100, 300]),
+        ];
+        for rle in &cases {
+            for ratio in [0.0, 0.02, 0.1, 0.5, 1e9, f64::INFINITY] {
+                assert_eq!(
+                    rle_to_boundary(rle, ratio),
+                    rle_to_boundary_reference(rle, ratio),
+                    "mismatch for rle={rle:?} ratio={ratio}"
+                );
+            }
+        }
+        // Check `RleEncoder::push_zeros` with leading, interior, and trailing zeros.
+        for (lead, mid, tail) in [
+            (0usize, &[1u8, 1, 0, 2, 2, 1][..], 0usize),
+            (37, &[1, 0, 1, 1, 1], 41),
+            (64, &[0, 0, 1, 0, 0], 19),
+            (13, &[], 29),
+        ] {
+            let mut full = vec![0u8; lead];
+            full.extend_from_slice(mid);
+            full.extend(std::iter::repeat(0u8).take(tail));
+            let mut enc = RleEncoder::new();
+            enc.push_zeros(lead as u32);
+            enc.push_slice(mid);
+            enc.push_zeros(tail as u32);
+            assert_eq!(enc.finish(), encode_reference(&full));
         }
     }
 }
