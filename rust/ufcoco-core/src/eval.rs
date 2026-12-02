@@ -1848,8 +1848,8 @@ impl Evaluator {
                 self.dt_groups.group(k),
             ));
             let group_len = cells.len() - start;
-            let step = if !sequential && self.n_groups < threads * 2 && group_len > 0 {
-                (group_len / (threads * 4)).clamp(4, PAR_MIN_IMAGES)
+            let step = if !sequential && self.n_groups < threads * 2 && group_len >= 32 {
+                (group_len / (threads * 4)).clamp(16, PAR_MIN_IMAGES)
             } else {
                 PAR_MIN_IMAGES
             };
@@ -1976,7 +1976,7 @@ impl Evaluator {
             debug_assert_eq!(at, score.len(), "a unit filled its whole range");
             (k, npig)
         };
-        let npig: Vec<(usize, u64)> = if sequential {
+        let npig: Vec<(usize, u64)> = if sequential || work.len() <= 1 {
             work.into_iter().map(unit).collect()
         } else {
             work.into_par_iter().map(unit).collect()

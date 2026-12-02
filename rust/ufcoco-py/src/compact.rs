@@ -798,14 +798,64 @@ fn scan_rle_object_at(
     }
 }
 
+/// Parse a finite JSON `f64` at `raw[p..]`, using Clinger's exact fast path
+/// and falling back to RFC 8259 validation + `str::parse::<f64>()` for
+/// 17-digit decimals (common in COCO `area` and detector `score`) and
+/// scientific notation. When `bbox_int_bound` is true, pure integers above
+/// `2^53` return `None` so `serde_json` (`BboxNumber`) rejects them identically.
+#[inline]
+fn parse_record_f64(raw: &[u8], p: usize, bbox_int_bound: bool) -> Option<(f64, usize)> {
+    if let Some(v) = super::pose_numbers::scan_clinger_at(raw, p) {
+        return Some(v);
+    }
+    let end = scan_json_number_rfc8259(raw, p)?;
+    let tok = &raw[p..end];
+    if bbox_int_bound && !tok.iter().any(|&b| matches!(b, b'.' | b'e' | b'E')) {
+        return None;
+    }
+    let text = std::str::from_utf8(tok).ok()?;
+    let val = text.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    Some((val, end))
+}
+
+/// Skip a strictly validated simple scalar value for a harmless unknown key
+/// (such as `"file_name": "000000397133.jpg"` written by detector exporters).
+/// Anything complex (escaped/non-ASCII strings, arrays, objects, exponents)
+/// returns `None` so `serde_json` parses the record.
+#[inline]
+fn skip_simple_unknown_value(raw: &[u8], p: usize) -> Option<usize> {
+    match raw.get(p)? {
+        b'"' => {
+            let mut i = p + 1;
+            while i < raw.len() {
+                let b = raw[i];
+                if b == b'"' {
+                    return Some(i + 1);
+                }
+                if b == b'\\' || b < 0x20 || b >= 0x80 {
+                    return None;
+                }
+                i += 1;
+            }
+            None
+        }
+        b't' if raw[p..].starts_with(b"true") => Some(p + 4),
+        b'f' if raw[p..].starts_with(b"false") => Some(p + 5),
+        b'n' if raw[p..].starts_with(b"null") => Some(p + 4),
+        b'-' | b'0'..=b'9' => super::pose_numbers::scan_clinger_at(raw, p).map(|(_, next)| next),
+        _ => None,
+    }
+}
+
 /// Fast, strict, allocation-free parser for one standard COCO annotation or
 /// result object at `raw[start..]`.
 ///
-/// Enforces the exact field set, integer bounds, Clinger decimal exactness,
+/// Enforces the exact field set, integer bounds, float_roundtrip exactness,
 /// and RFC 8259 JSON syntax of [`Record`]. Anything outside the standard shape
-/// (duplicate keys, unknown fields, `caption`, nulls, exponents, uncompressed
-/// RLEs, malformed syntax) returns `None` so the caller parses that single
-/// record with `serde_json` and preserves its exact behavior and error.
+/// (duplicate known keys, `caption`, nulls on known fields, complex unknown
+/// fields, uncompressed RLEs, malformed syntax) returns `None` so the caller
+/// parses that single record with `serde_json` and preserves its exact
+/// behavior and error.
 fn parse_record_fast(
     raw: &[u8],
     start: usize,
@@ -883,7 +933,7 @@ fn parse_record_fast(
                 }
                 p = skip_whitespace(raw, p + 1);
                 for slot in 0..4 {
-                    let (v, next) = super::pose_numbers::scan_clinger_at(raw, p)?;
+                    let (v, next) = parse_record_f64(raw, p, true)?;
                     rec.bbox[slot] = v;
                     p = skip_whitespace(raw, next);
                     if slot < 3 {
@@ -904,7 +954,7 @@ fn parse_record_fast(
                 if seen & F_SCORE != 0 {
                     return None;
                 }
-                let (v, next) = super::pose_numbers::scan_clinger_at(raw, p)?;
+                let (v, next) = parse_record_f64(raw, p, false)?;
                 rec.score = v;
                 seen |= F_SCORE;
                 p = next;
@@ -975,7 +1025,7 @@ fn parse_record_fast(
                 if seen & F_AREA != 0 {
                     return None;
                 }
-                let (v, next) = super::pose_numbers::scan_clinger_at(raw, p)?;
+                let (v, next) = parse_record_f64(raw, p, false)?;
                 rec.area = Some(v);
                 seen |= F_AREA;
                 p = next;
@@ -997,7 +1047,10 @@ fn parse_record_fast(
                 }
                 seen |= F_CROWD;
             }
-            _ => return None,
+            b"caption" => return None,
+            _ => {
+                p = skip_simple_unknown_value(raw, p)?;
+            }
         }
 
         p = skip_whitespace(raw, p);
@@ -1157,12 +1210,29 @@ fn parse_record_chunk(
     let mut position = start;
     let bound = end.unwrap_or(limit);
     let slice = raw.get(..limit)?;
+    let mut use_fast = true;
+    let mut fast_misses = 0u8;
     loop {
-        if let Some((fast_rec, next_pos)) =
-            parse_record_fast(slice, position, base, results, segm_spans)
-        {
-            columns.push_fast(fast_rec).ok()?;
-            position = next_pos;
+        if use_fast {
+            if let Some((fast_rec, next_pos)) =
+                parse_record_fast(slice, position, base, results, segm_spans)
+            {
+                columns.push_fast(fast_rec).ok()?;
+                position = next_pos;
+                fast_misses = 0;
+            } else {
+                fast_misses += 1;
+                if fast_misses >= 4 {
+                    // Input uses an unsupported schema on every row; stay on
+                    // serde for the rest of this chunk instead of double-parsing.
+                    use_fast = false;
+                }
+                let tail = slice.get(position..)?;
+                let mut stream = serde_json::Deserializer::from_slice(tail).into_iter::<Record>();
+                let record = stream.next()?.ok()?;
+                position += stream.byte_offset();
+                columns.push(record).ok()?;
+            }
         } else {
             let tail = slice.get(position..)?;
             let mut stream = serde_json::Deserializer::from_slice(tail).into_iter::<Record>();
@@ -1341,6 +1411,8 @@ fn fast_gt_dataset(
     p = skip_whitespace(raw, p + 1);
     let mut fields: Vec<(&str, usize, usize, bool)> = Vec::new();
     let mut ann_range: Option<(usize, usize)> = None;
+    let mut inline_columns: Option<Columns> = None;
+    let can_parallel = rayon::current_num_threads() >= 2;
     loop {
         if raw.get(p) == Some(&b'}') {
             if skip_whitespace(raw, p + 1) != raw.len() {
@@ -1355,14 +1427,46 @@ fn fast_gt_dataset(
             return None;
         }
         p = skip_whitespace(raw, p + 1);
-        let val_end = scan_json_value_end(raw, p)?;
         let is_ann = key_bytes == b"annotations";
-        if is_ann {
-            if ann_range.is_some() || raw.get(p) != Some(&b'[') {
+        let val_end = if is_ann {
+            if ann_range.is_some() || inline_columns.is_some() || raw.get(p) != Some(&b'[') {
                 return None;
             }
-            ann_range = Some((p, val_end));
-        }
+            if can_parallel && raw.len().saturating_sub(p) >= PARALLEL_RESULTS_BYTES {
+                let end = scan_json_value_end(raw, p)?;
+                ann_range = Some((p, end));
+                end
+            } else {
+                // Single-pass parse avoids scanning `"annotations"` twice on
+                // single-thread runs and files below the parallel threshold.
+                let first = skip_whitespace(raw, p + 1);
+                let (cols, end) = py.detach(|| -> Option<(Columns, usize)> {
+                    if raw.get(first) == Some(&b']') {
+                        return Some((
+                            ColumnBuilder::new(false, raw.as_ptr() as usize, segm_spans).finish(),
+                            first + 1,
+                        ));
+                    }
+                    if raw.get(first) != Some(&b'{') {
+                        return None;
+                    }
+                    let (builder, end_pos) = parse_record_chunk(
+                        raw,
+                        first,
+                        None,
+                        raw.len(),
+                        raw.as_ptr() as usize,
+                        false,
+                        segm_spans,
+                    )?;
+                    Some((builder.finish(), end_pos))
+                })?;
+                inline_columns = Some(cols);
+                end
+            }
+        } else {
+            scan_json_value_end(raw, p)?
+        };
         fields.push((key, p, val_end, is_ann));
         p = skip_whitespace(raw, val_end);
         match raw.get(p) {
@@ -1376,19 +1480,23 @@ fn fast_gt_dataset(
             _ => return None,
         }
     }
-    let (ann_start, ann_end) = ann_range?;
-    let first = skip_whitespace(raw, ann_start + 1);
-    let columns = py.detach(|| -> Option<Columns> {
-        if raw.get(first) == Some(&b']') {
-            return (first + 1 == ann_end)
-                .then(|| ColumnBuilder::new(false, raw.as_ptr() as usize, segm_spans).finish());
-        }
-        if raw.get(first) != Some(&b'{') {
-            return None;
-        }
-        let (cols, parsed_end) = parse_array_slice(raw, first, ann_end, false, segm_spans)?;
-        (parsed_end == ann_end).then_some(cols)
-    })?;
+    let columns = if let Some(cols) = inline_columns {
+        cols
+    } else {
+        let (ann_start, ann_end) = ann_range?;
+        let first = skip_whitespace(raw, ann_start + 1);
+        py.detach(|| -> Option<Columns> {
+            if raw.get(first) == Some(&b']') {
+                return (first + 1 == ann_end)
+                    .then(|| ColumnBuilder::new(false, raw.as_ptr() as usize, segm_spans).finish());
+            }
+            if raw.get(first) != Some(&b'{') {
+                return None;
+            }
+            let (cols, parsed_end) = parse_array_slice(raw, first, ann_end, false, segm_spans)?;
+            (parsed_end == ann_end).then_some(cols)
+        })?
+    };
 
     let metadata = PyDict::new(py);
     let mut memo = HashMap::with_capacity(64);

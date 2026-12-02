@@ -679,7 +679,7 @@ def test_fast_compact_loader_differential_and_edge_cases(tmp_path):
         ' "segmentation": [[0, 0, 10, 0, 10, 10, 0, 10]]}',
     ]
     dt_records = [
-        f'{{"image_id": 1, "category_id": 1, "bbox": [10.0, 15.0, 75.0, 50.0],'
+        f'{{"image_id": 1, "file_name": "000000000001.jpg", "category_id": 1, "bbox": [10.0, 15.0, 75.0, 50.0],'
         f' "score": 0.9876543210987654, "segmentation": {{"size": [{h}, {w}], "counts": {esc_counts_json}}}}}',
         '{"image_id": 2, "category_id": 1, "bbox": [1.0, 2.5, 1e1, 10.0],'
         ' "score": 9.5e-1, "segmentation": [[1, 2.5, 11, 2.5, 11, 12.5, 1, 12.5]]}',
@@ -692,7 +692,8 @@ def test_fast_compact_loader_differential_and_edge_cases(tmp_path):
             if not extra:
                 return rec
             assert rec.endswith('}')
-            return rec[:-1] + ', "unknown_key": 1}'
+            # Nested unknown object forces serde_json fallback for every record.
+            return rec[:-1] + ', "unknown_nested": {"a": 1}}'
 
         gt_text = (
             '{\n'
@@ -742,7 +743,7 @@ def test_fast_compact_loader_differential_and_edge_cases(tmp_path):
         ' "score": 0.9, "keypoints": [15.5, 20.25, 1, 30.5, 35.0, 1]}'
     )
     for tag, extra in [('kp_fast', False), ('kp_serde', True)]:
-        suffix = ', "extra": 0}' if extra else '}'
+        suffix = ', "extra_nested": {"x": 0}}' if extra else '}'
         (tmp_path / f'{tag}_gt.json').write_text(
             '{"images": [{"id": 1, "width": 64, "height": 64}],'
             ' "categories": [{"id": 1, "name": "person"}],'
@@ -813,7 +814,7 @@ def test_fast_compact_loader_parallel_gt_and_dt_and_damaged_gt(tmp_path):
     assert dt_fast.stat().st_size >= (1 << 22)
 
     dt_serde = tmp_path / 'dt_serde.json'
-    dt_serde.write_text(json.dumps([dict(d, extra=1) for d in dets]))
+    dt_serde.write_text(json.dumps([dict(d, extra_nested={'x': 1}) for d in dets]))
 
     # Duplicate GT ID placed at first and last row (different parallel chunks).
     dup_ids = list(range(1, n_rows + 1))
