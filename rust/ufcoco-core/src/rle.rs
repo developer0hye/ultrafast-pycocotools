@@ -294,6 +294,10 @@ impl RleEncoder {
         RleEncoder { p: 0, c: 0, cnts }
     }
 
+    pub(crate) fn append_to(cnts: Vec<u32>) -> Self {
+        RleEncoder { p: 0, c: 0, cnts }
+    }
+
     #[inline]
     pub fn push_zeros(&mut self, n: u32) {
         if n == 0 {
@@ -417,81 +421,146 @@ pub struct RleView<'a> {
     pub cnts: &'a [u32],
 }
 
-/// [`Rle::to_bbox`] and [`Rle::area`] in one pass over a run slice.
+/// [`Rle::to_bbox`], [`Rle::area`], and total run sum in one pass over a run slice.
 ///
-/// Tracks `(x, y)` incrementally across runs when `cc` stays within `u32` and
-/// jumps by at most one column, falling back to [`ColumnDivider`] for wider
-/// jumps or wrapping counts. Every integer value matches [`Rle::to_bbox`] and
+/// Tracks `y` incrementally without dividing on each run, breaks to a pure sum
+/// loop as soon as a run crosses a column boundary (locking `ys = 0, ye = h - 1`),
+/// and computes `xs` / `xe` from the first and last run once at the end. Falls
+/// back to the full per-run path if any odd run is zero or the cumulative count
+/// overflows `u32`. Every returned value matches [`Rle::to_bbox`] and
 /// [`Rle::area`] bit for bit.
 pub fn bbox_and_area_slice(cnts: &[u32], h: u32, w: u32) -> ([f64; 4], u32) {
+    let (bbox, area, _) = bbox_area_total_slice(cnts, h, w);
+    (bbox, area)
+}
+
+#[inline]
+pub(crate) fn bbox_area_total_slice(cnts: &[u32], h: u32, w: u32) -> ([f64; 4], u32, u64) {
     let m = (cnts.len() / 2) * 2;
+    let has_tail = cnts.len() > m;
+    let tail = if has_tail { u64::from(cnts[m]) } else { 0 };
     if m == 0 {
-        return ([0.0, 0.0, 0.0, 0.0], 0);
+        // Non-canonical zero-length lone run uses u64::MAX sentinel so IoU
+        // routes through pycocotools' exact fallback loop.
+        let tot = if !has_tail || tail == 0 || tail >= (1u64 << 31) {
+            u64::MAX
+        } else {
+            tail
+        };
+        return ([0.0, 0.0, 0.0, 0.0], 0, tot);
     }
     if h == 0 {
         let mut area: u32 = 0;
         for pair in cnts[..m].chunks_exact(2) {
             area = area.wrapping_add(pair[1]);
         }
-        return ([0.0, 0.0, 1.0, 1.0], area);
+        return ([0.0, 0.0, 1.0, 1.0], area, u64::MAX);
     }
     let divider = ColumnDivider::new(h);
     let h64 = u64::from(h);
     let h2 = h64 * 2;
+    let mut ys = h;
+    let mut ye = 0u32;
+    let mut y = 0u32;
+    let mut cc: u64 = 0;
+    let mut area: u32 = 0;
+    let mut pairs = cnts[..m].chunks_exact(2);
+    let mut need_slow = false;
+    // Track any zero-length run at index >= 1 (leading cnts[0] == 0 is normal
+    // canonical RLE; any later zero can make pycocotools' `ct = ca + cb` loop
+    // stop early, so those pairs must route through `rle_pair_iou_fallback`).
+    let mut inner_zero = has_tail && tail == 0;
+    let mut first_pair = true;
+    while let Some(pair) = pairs.next() {
+        let c0 = pair[0];
+        let c1 = pair[1];
+        if c1 == 0 {
+            need_slow = true;
+            break;
+        }
+        inner_zero |= !first_pair && c0 == 0;
+        first_pair = false;
+        cc += u64::from(c0) + u64::from(c1);
+        area = area.wrapping_add(c1);
+        let ny = u64::from(y) + u64::from(c0);
+        let y0 = if ny < h64 {
+            ny as u32
+        } else if ny < h2 {
+            (ny - h64) as u32
+        } else {
+            let (_, rem) = divider.split(ny as u32);
+            if ny <= u64::from(u32::MAX) {
+                rem
+            } else {
+                (ny % h64) as u32
+            }
+        };
+        let y_end = u64::from(y0) + u64::from(c1);
+        if y_end <= h64 {
+            ys = ys.min(y0);
+            ye = ye.max((y_end - 1) as u32);
+            y = if y_end == h64 { 0 } else { y_end as u32 };
+        } else {
+            ys = 0;
+            ye = h - 1;
+            // Once `ys == 0 && ye == h - 1`, vertical bounds are saturated; we
+            // only need `cc` (for `xe`) and `area` for the remaining pairs.
+            for rest in pairs {
+                let r0 = rest[0];
+                let r1 = rest[1];
+                if r1 == 0 {
+                    need_slow = true;
+                    break;
+                }
+                inner_zero |= r0 == 0;
+                cc += u64::from(r0) + u64::from(r1);
+                area = area.wrapping_add(r1);
+            }
+            break;
+        }
+    }
+    if !need_slow && cc <= u64::from(u32::MAX) {
+        let xs = w.min(divider.split(cnts[0]).0);
+        let xe = divider.split((cc - 1) as u32).0;
+        let total = cc + tail;
+        // Keeping canonical total < 2^31 guarantees `ca + cb < 2^32`, so
+        // pycocotools' `ct = ca.wrapping_add(cb)` cannot wrap to 0 either.
+        let safe_tot = if inner_zero || total >= (1u64 << 31) {
+            u64::MAX
+        } else {
+            total
+        };
+        return (
+            [
+                xs as f64,
+                ys as f64,
+                (xe.wrapping_sub(xs).wrapping_add(1)) as f64,
+                (ye.wrapping_sub(ys).wrapping_add(1)) as f64,
+            ],
+            area,
+            safe_tot,
+        );
+    }
+    bbox_area_total_slow(cnts, h, w)
+}
+
+#[cold]
+fn bbox_area_total_slow(cnts: &[u32], h: u32, w: u32) -> ([f64; 4], u32, u64) {
+    let m = (cnts.len() / 2) * 2;
+    let divider = ColumnDivider::new(h);
     let (mut xs, mut ys) = (w, h);
     let (mut xe, mut ye) = (0u32, 0u32);
     let mut cc: u32 = 0;
-    let mut x: u32 = 0;
-    let mut y: u32 = 0;
     let mut area: u32 = 0;
     for pair in cnts[..m].chunks_exact(2) {
-        let c0 = pair[0];
-        let c1 = pair[1];
-        let (cc0, wrap0) = cc.overflowing_add(c0);
-        let (x0, y0) = if !wrap0 {
-            let ny = u64::from(y) + u64::from(c0);
-            if ny < h64 {
-                (x, ny as u32)
-            } else if ny < h2 {
-                (x + 1, (ny - h64) as u32)
-            } else {
-                divider.split(cc0)
-            }
-        } else {
-            divider.split(cc0)
-        };
-        let (cc1, wrap1) = cc0.overflowing_add(c1);
-        let t1 = cc1.wrapping_sub(1);
-        let (x1, y1, nx, ny) = if !wrap1 && c1 > 0 {
-            let end_y = u64::from(y0) + u64::from(c1);
-            if end_y < h64 {
-                (x0, (end_y - 1) as u32, x0, end_y as u32)
-            } else if end_y == h64 {
-                (x0, h - 1, x0 + 1, 0)
-            } else if end_y < h2 {
-                let ny = (end_y - h64) as u32;
-                (x0 + 1, ny - 1, x0 + 1, ny)
-            } else {
-                let (xe1, ye1) = divider.split(t1);
-                let (nx, ny) = if ye1 + 1 < h {
-                    (xe1, ye1 + 1)
-                } else {
-                    (xe1 + 1, 0)
-                };
-                (xe1, ye1, nx, ny)
-            }
-        } else {
-            let (xe1, ye1) = divider.split(t1);
-            let (nx, ny) = divider.split(cc1);
-            (xe1, ye1, nx, ny)
-        };
-        cc = cc1;
-        x = nx;
-        y = ny;
-        area = area.wrapping_add(c1);
+        cc = cc.wrapping_add(pair[0]);
+        let (x0, y0) = divider.split(cc);
+        cc = cc.wrapping_add(pair[1]);
+        let (x1, y1) = divider.split(cc.wrapping_sub(1));
+        area = area.wrapping_add(pair[1]);
         if x0 < x1 {
             ys = 0;
-            ye = h - 1;
+            ye = h.saturating_sub(1);
         }
         xs = xs.min(x0).min(x1);
         xe = xe.max(x0).max(x1);
@@ -506,6 +575,7 @@ pub fn bbox_and_area_slice(cnts: &[u32], h: u32, w: u32) -> ([f64; 4], u32) {
             (ye.wrapping_sub(ys).wrapping_add(1)) as f64,
         ],
         area,
+        u64::MAX,
     )
 }
 
@@ -535,63 +605,45 @@ fn decode_counts(s: &[u8], escaped: bool) -> Vec<u32> {
 }
 
 /// [`decode_counts`] appending into `cnts`, specialized for plain or
-/// `\\`-escaped text with 1-byte and 2-byte fast paths.
+/// `\\`-escaped text with 1-byte and 2-byte fast paths and peeled delta header.
 fn decode_counts_into<const ESCAPED: bool>(s: &[u8], cnts: &mut Vec<u32>) {
-    let base = cnts.len();
     let len = s.len();
     let mut p = 0usize;
     let mut prev2: i64 = 0;
     let mut prev1: i64 = 0;
-    while p < len {
-        // 1-byte delta: `c = s[p] - 48` has bit 0x20 clear (0..31). Because
-        // `b'\\' - 48 = 44 = 0x2c` has bit 0x20 set, a byte with `(c & 0x20) == 0`
-        // can never be a backslash even when `ESCAPED` is true.
-        let b0 = s[p];
+
+    #[inline(always)]
+    fn decode_one<const ESCAPED: bool>(s: &[u8], p: &mut usize) -> i64 {
+        let len = s.len();
+        let b0 = s[*p];
         let c0 = b0.wrapping_sub(48);
         if (c0 & 0x20) == 0 {
-            let mut x = (((c0 as i8) << 3) >> 3) as i64;
-            if cnts.len() - base > 2 {
-                x += prev2;
-            }
-            let v = x as u32;
-            prev2 = prev1;
-            prev1 = v as i64;
-            cnts.push(v);
-            p += 1;
-            continue;
+            *p += 1;
+            return (((c0 as i8) << 3) >> 3) as i64;
         }
-        // 2-byte fast path when neither byte is a backslash escape.
-        if (!ESCAPED || b0 != b'\\') && p + 1 < len {
-            let c1 = s[p + 1].wrapping_sub(48);
+        if (!ESCAPED || b0 != b'\\') && *p + 1 < len {
+            let c1 = s[*p + 1].wrapping_sub(48);
             if (c1 & 0x20) == 0 {
                 let lo = (c0 & 0x1f) as i64;
                 let hi = ((((c1 as i8) << 3) >> 3) as i64) << 5;
-                let mut x = lo | hi;
-                if cnts.len() - base > 2 {
-                    x += prev2;
-                }
-                let v = x as u32;
-                prev2 = prev1;
-                prev1 = v as i64;
-                cnts.push(v);
-                p += 2;
-                continue;
+                *p += 2;
+                return lo | hi;
             }
         }
         let mut x: i64 = 0;
         let mut k = 0u32;
         let mut more = true;
-        while more && p < len {
-            if ESCAPED && s[p] == b'\\' {
-                p += 1;
+        while more && *p < len {
+            if ESCAPED && s[*p] == b'\\' {
+                *p += 1;
             }
-            let c = s[p].wrapping_sub(48);
+            let c = s[*p].wrapping_sub(48);
             let shift = 5 * k;
             if shift < 64 {
                 x |= ((c & 0x1f) as i64) << shift;
             }
             more = (c & 0x20) != 0;
-            p += 1;
+            *p += 1;
             k += 1;
             if !more && (c & 0x10) != 0 {
                 // Sign-extend. C would invoke UB once the shift reaches the
@@ -603,9 +655,46 @@ fn decode_counts_into<const ESCAPED: bool>(s: &[u8], cnts: &mut Vec<u32>) {
                 }
             }
         }
-        if cnts.len() - base > 2 {
-            x += prev2;
+        x
+    }
+
+    // Peel the first 3 runs (no delta addition for indices 0, 1, 2) so the hot
+    // loop adds `prev2` unconditionally without a per-run branch.
+    for _ in 0..3 {
+        if p >= len {
+            return;
         }
+        let v = decode_one::<ESCAPED>(s, &mut p) as u32;
+        prev2 = prev1;
+        prev1 = v as i64;
+        cnts.push(v);
+    }
+
+    while p < len {
+        let b0 = s[p];
+        let c0 = b0.wrapping_sub(48);
+        if (c0 & 0x20) == 0 {
+            let v = ((((c0 as i8) << 3) >> 3) as i64 + prev2) as u32;
+            prev2 = prev1;
+            prev1 = v as i64;
+            cnts.push(v);
+            p += 1;
+            continue;
+        }
+        if (!ESCAPED || b0 != b'\\') && p + 1 < len {
+            let c1 = s[p + 1].wrapping_sub(48);
+            if (c1 & 0x20) == 0 {
+                let lo = (c0 & 0x1f) as i64;
+                let hi = ((((c1 as i8) << 3) >> 3) as i64) << 5;
+                let v = ((lo | hi) + prev2) as u32;
+                prev2 = prev1;
+                prev1 = v as i64;
+                cnts.push(v);
+                p += 2;
+                continue;
+            }
+        }
+        let x = decode_one::<ESCAPED>(s, &mut p) + prev2;
         let v = x as u32;
         prev2 = prev1;
         prev1 = v as i64;
@@ -983,13 +1072,84 @@ struct RleIouScratch {
     db: Vec<[f64; 4]>,
     da_u32: Vec<u32>,
     da: Vec<f64>,
+    dtot: Vec<u64>,
     gb: Vec<[f64; 4]>,
+    ga_u32: Vec<u32>,
     ga: Vec<f64>,
+    gtot: Vec<u64>,
 }
 
 std::thread_local! {
     static RLE_IOU_SCRATCH: std::cell::RefCell<RleIouScratch> =
         std::cell::RefCell::new(RleIouScratch::default());
+}
+
+/// Exact fallback RLE merge for malformed inputs whose run totals differ or
+/// overflow `u32`.
+#[cold]
+fn rle_pair_iou_fallback(d_cnts: &[u32], g_cnts: &[u32], da_u32: u32, crowd: bool) -> f64 {
+    let (mut ca, mut cb) = (d_cnts[0], g_cnts[0]);
+    let (ka, kb) = (d_cnts.len(), g_cnts.len());
+    let (mut va, mut vb) = (false, false);
+    let (mut a, mut b) = (1usize, 1usize);
+    let (mut i, mut u): (u32, u32) = (0, 0);
+    let mut ct: u32 = 1;
+    while ct > 0 {
+        if ca == 0 && a >= ka {
+            if vb {
+                u = u.wrapping_add(cb);
+            }
+            while b < kb {
+                vb = !vb;
+                if vb {
+                    u = u.wrapping_add(g_cnts[b]);
+                }
+                b += 1;
+            }
+            break;
+        }
+        if cb == 0 && b >= kb {
+            if va {
+                u = u.wrapping_add(ca);
+            }
+            while a < ka {
+                va = !va;
+                if va {
+                    u = u.wrapping_add(d_cnts[a]);
+                }
+                a += 1;
+            }
+            break;
+        }
+        let c = ca.min(cb);
+        if va || vb {
+            u = u.wrapping_add(c);
+            if va && vb {
+                i = i.wrapping_add(c);
+            }
+        }
+        ct = 0;
+        ca -= c;
+        if ca == 0 && a < ka {
+            ca = d_cnts[a];
+            a += 1;
+            va = !va;
+        }
+        ct = ct.wrapping_add(ca);
+        cb -= c;
+        if cb == 0 && b < kb {
+            cb = g_cnts[b];
+            b += 1;
+            vb = !vb;
+        }
+        ct = ct.wrapping_add(cb);
+    }
+    if i == 0 {
+        u = 1;
+    } else if crowd {
+        u = da_u32;
+    }
+    i as f64 / u as f64
 }
 
 /// [`rle_iou_refs_above`] over borrowed [`RleView`] slices, reusing per-thread
@@ -1010,31 +1170,43 @@ pub fn rle_iou_views_above(
         sc.db.clear();
         sc.da_u32.clear();
         sc.da.clear();
+        sc.dtot.clear();
         sc.db.reserve(dt.len());
         sc.da_u32.reserve(dt.len());
         sc.da.reserve(dt.len());
+        sc.dtot.reserve(dt.len());
         for r in dt {
-            let (bbox, area) = bbox_and_area_slice(r.cnts, r.h, r.w);
+            let (bbox, area, tot) = bbox_area_total_slice(r.cnts, r.h, r.w);
             sc.db.push(bbox);
             sc.da_u32.push(area);
             sc.da.push(area as f64);
+            sc.dtot.push(tot);
         }
         sc.gb.clear();
+        sc.ga_u32.clear();
         sc.ga.clear();
+        sc.gtot.clear();
         sc.gb.reserve(n);
+        sc.ga_u32.reserve(n);
         sc.ga.reserve(n);
+        sc.gtot.reserve(n);
         for r in gt {
-            let (bbox, area) = bbox_and_area_slice(r.cnts, r.h, r.w);
+            let (bbox, area, tot) = bbox_area_total_slice(r.cnts, r.h, r.w);
             sc.gb.push(bbox);
+            sc.ga_u32.push(area);
             sc.ga.push(area as f64);
+            sc.gtot.push(tot);
         }
 
         let bound_on = min_thr > 0.0;
         let db = &sc.db;
         let da_u32 = &sc.da_u32;
         let da = &sc.da;
+        let dtot = &sc.dtot;
         let gb = &sc.gb;
+        let ga_u32 = &sc.ga_u32;
         let ga = &sc.ga;
+        let gtot = &sc.gtot;
 
         for g in 0..n {
             let crowd = iscrowd.get(g).is_some_and(|&c| c != 0);
@@ -1046,6 +1218,10 @@ pub fn rle_iou_views_above(
             let gy2 = gbox[3] + gy1;
             let g_box_area = gbox[2] * gbox[3];
             let g_area = ga[g];
+            let g_area_u = ga_u32[g];
+            let g_tot = gtot[g];
+            let g_cnts = g_rle.cnts;
+            let gm = g_cnts.len() & !1;
             for (d, d_rle) in dt.iter().enumerate() {
                 let idx = d * n + g;
                 let dbox = db[d];
@@ -1070,8 +1246,18 @@ pub fn rle_iou_views_above(
                     out[idx] = -1.0;
                     continue;
                 }
-                if d_rle.cnts.is_empty() || g_rle.cnts.is_empty() {
+                let d_cnts = d_rle.cnts;
+                if d_cnts.is_empty() || g_cnts.is_empty() {
                     out[idx] = 0.0;
+                    continue;
+                }
+                let d_area_u = da_u32[d];
+                let d_tot = dtot[d];
+                if d_tot != g_tot
+                    || d_tot == u64::MAX
+                    || u64::from(d_area_u) + u64::from(g_area_u) > u64::from(u32::MAX)
+                {
+                    out[idx] = rle_pair_iou_fallback(d_cnts, g_cnts, d_area_u, crowd);
                     continue;
                 }
                 if bound_on {
@@ -1083,44 +1269,97 @@ pub fn rle_iou_views_above(
                         continue;
                     }
                 }
-                let d_cnts = d_rle.cnts;
-                let g_cnts = g_rle.cnts;
-                let (mut ca, mut cb) = (d_cnts[0], g_cnts[0]);
-                let (ka, kb) = (d_cnts.len(), g_cnts.len());
-                let (mut va, mut vb) = (false, false);
-                let (mut a, mut b) = (1usize, 1usize);
-                let (mut i, mut u): (u32, u32) = (0, 0);
-                let mut ct: u32 = 1;
-                while ct > 0 {
-                    let c = ca.min(cb);
-                    if va || vb {
-                        u = u.wrapping_add(c);
-                        if va && vb {
-                            i = i.wrapping_add(c);
+                let dm = d_cnts.len() & !1;
+                if dm == 0 || gm == 0 {
+                    out[idx] = 0.0;
+                    continue;
+                }
+                // Safe lower bound `min_i`: any intersection strictly below
+                // `min_i` is guaranteed to yield `iou < min_thr` (verified by
+                // the exact `f64` division check below), so the interval merge
+                // can abort as soon as `i + remaining_foreground < min_i`.
+                let sum_area = d_area_u + g_area_u;
+                let mut min_i = 0u32;
+                if bound_on {
+                    min_i = if crowd {
+                        (min_thr * da[d]).floor().min(da[d]) as u32
+                    } else {
+                        ((min_thr * (sum_area as f64)) / (1.0 + min_thr))
+                            .floor()
+                            .min(d_area_u.min(g_area_u) as f64) as u32
+                    };
+                    while min_i > 0 {
+                        let prev = min_i - 1;
+                        let denom = if crowd { d_area_u } else { sum_area - prev };
+                        if denom > 0 && (prev as f64) / (denom as f64) >= min_thr {
+                            min_i = prev;
+                        } else {
+                            break;
                         }
                     }
-                    ct = 0;
-                    ca -= c;
-                    if ca == 0 && a < ka {
-                        ca = d_cnts[a];
-                        a += 1;
-                        va = !va;
-                    }
-                    ct = ct.wrapping_add(ca);
-                    cb -= c;
-                    if cb == 0 && b < kb {
-                        cb = g_cnts[b];
-                        b += 1;
-                        vb = !vb;
-                    }
-                    ct = ct.wrapping_add(cb);
                 }
-                if i == 0 {
-                    u = 1;
-                } else if crowd {
-                    u = da_u32[d];
+                // Interval-pair intersection over `(zero_run, one_run)` pairs:
+                // advances two runs per iteration, omits union tracking
+                // (`u = da + ga - i` by inclusion-exclusion since `d_tot == g_tot`),
+                // stops as soon as either mask finishes its foreground runs, and
+                // aborts early once remaining foreground pixels cannot reach `min_i`.
+                let mut pa0 = d_cnts[0];
+                let mut pa1 = pa0 + d_cnts[1];
+                let mut a = 2usize;
+                let mut pb0 = g_cnts[0];
+                let mut pb1 = pb0 + g_cnts[1];
+                let mut b = 2usize;
+                let mut i = 0u32;
+                let mut rem_a = d_area_u;
+                let mut rem_b = g_area_u;
+                loop {
+                    if pa1 <= pb0 {
+                        rem_a -= pa1 - pa0;
+                        if i + rem_a < min_i || a >= dm {
+                            break;
+                        }
+                        pa0 = pa1 + d_cnts[a];
+                        pa1 = pa0 + d_cnts[a + 1];
+                        a += 2;
+                        continue;
+                    }
+                    if pb1 <= pa0 {
+                        rem_b -= pb1 - pb0;
+                        if i + rem_b < min_i || b >= gm {
+                            break;
+                        }
+                        pb0 = pb1 + g_cnts[b];
+                        pb1 = pb0 + g_cnts[b + 1];
+                        b += 2;
+                        continue;
+                    }
+                    let lo = pa0.max(pb0);
+                    let hi = pa1.min(pb1);
+                    i += hi - lo;
+                    if pa1 <= pb1 {
+                        rem_a -= pa1 - pa0;
+                        if i + rem_a < min_i || a >= dm {
+                            break;
+                        }
+                        pa0 = pa1 + d_cnts[a];
+                        pa1 = pa0 + d_cnts[a + 1];
+                        a += 2;
+                    } else {
+                        rem_b -= pb1 - pb0;
+                        if i + rem_b < min_i || b >= gm {
+                            break;
+                        }
+                        pb0 = pb1 + g_cnts[b];
+                        pb1 = pb0 + g_cnts[b + 1];
+                        b += 2;
+                    }
                 }
-                out[idx] = i as f64 / u as f64;
+                if i == 0 || (bound_on && i < min_i) {
+                    out[idx] = 0.0;
+                } else {
+                    let u = if crowd { d_area_u } else { sum_area - i };
+                    out[idx] = i as f64 / u as f64;
+                }
             }
         }
     });
@@ -1247,7 +1486,7 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
             std::mem::swap(&mut ys, &mut ye);
         }
         if dx >= dy {
-            let s = (ye - ys) as f64 / dx as f64;
+            let s = ye.wrapping_sub(ys) as f64 / dx as f64;
             let eval_v = |t: i32| c_i32(polygon_mul_add(s, t as f64, ys as f64) + 0.5);
             if dx <= 5 || xs.checked_add(dx).is_none() {
                 if !flip {
@@ -1299,23 +1538,117 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
             point(&mut previous, u, v_start);
             previous = Some((u, v_end));
         } else {
-            let s = (xe - xs) as f64 / dy as f64;
-            if !flip {
-                for t in 0..=dy {
-                    point(
-                        &mut previous,
-                        c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5),
-                        t.wrapping_add(ys),
-                    );
+            let s = xe.wrapping_sub(xs) as f64 / dy as f64;
+            let eval_u = |t: i32| c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5);
+            if dy <= 5
+                || xs.unsigned_abs() > 1_000_000
+                || xe.unsigned_abs() > 1_000_000
+                || ys.checked_add(dy).is_none()
+            {
+                if !flip {
+                    for t in 0..=dy {
+                        point(&mut previous, eval_u(t), t.wrapping_add(ys));
+                    }
+                } else {
+                    for t in (0..=dy).rev() {
+                        point(&mut previous, eval_u(t), t.wrapping_add(ys));
+                    }
                 }
             } else {
-                for t in (0..=dy).rev() {
-                    point(
-                        &mut previous,
-                        c_i32(polygon_mul_add(s, t as f64, xs as f64) + 0.5),
-                        t.wrapping_add(ys),
-                    );
+                // `|s| < 1`, so `eval_u(t)` is monotonic in `t` and changes by
+                // at most 1 per step. Jump directly to each `5k + 2 <-> 5k + 3`
+                // crossing and refine `t` locally using the exact `eval_u` call.
+                let u0 = eval_u(0);
+                let u_end = eval_u(dy);
+                let v_first = if flip { ys + dy } else { ys };
+                let u_first = if flip { u_end } else { u0 };
+                point(&mut previous, u_first, v_first);
+                if s > 0.0 {
+                    // `u` rises from `u0` to `u_end` as `t` runs `0..=dy`.
+                    let first_uc = u0 + (2 - u0.rem_euclid(5)).rem_euclid(5);
+                    if first_uc < u_end {
+                        let last_uc = first_uc + ((u_end - 1 - first_uc) / 5) * 5;
+                        let find_t = |uc: i32| -> i32 {
+                            let target = if uc >= 0 {
+                                uc as f64 + 0.5
+                            } else {
+                                uc as f64 - 0.5
+                            };
+                            let mut t = ((target - xs as f64) / s)
+                                .floor()
+                                .clamp(0.0, (dy - 1) as f64) as i32;
+                            while t > 0 && eval_u(t) > uc {
+                                t -= 1;
+                            }
+                            while t + 1 < dy && eval_u(t + 1) <= uc {
+                                t += 1;
+                            }
+                            debug_assert!(eval_u(t) == uc && eval_u(t + 1) == uc + 1);
+                            t
+                        };
+                        if !flip {
+                            let mut uc = first_uc;
+                            while uc <= last_uc {
+                                let t = find_t(uc);
+                                previous = Some((uc, ys + t));
+                                point(&mut previous, uc + 1, ys + t + 1);
+                                uc += 5;
+                            }
+                        } else {
+                            let mut uc = last_uc;
+                            while uc >= first_uc {
+                                let t = find_t(uc);
+                                previous = Some((uc + 1, ys + t + 1));
+                                point(&mut previous, uc, ys + t);
+                                uc -= 5;
+                            }
+                        }
+                    }
+                } else {
+                    // `u` falls from `u0` to `u_end` as `t` runs `0..=dy`.
+                    let first_uc = u_end + (2 - u_end.rem_euclid(5)).rem_euclid(5);
+                    if first_uc < u0 {
+                        let last_uc = first_uc + ((u0 - 1 - first_uc) / 5) * 5;
+                        let find_t = |uc: i32| -> i32 {
+                            let target = if uc >= 0 {
+                                uc as f64 + 0.5
+                            } else {
+                                uc as f64 - 0.5
+                            };
+                            let mut t = ((target - xs as f64) / s)
+                                .floor()
+                                .clamp(0.0, (dy - 1) as f64) as i32;
+                            while t > 0 && eval_u(t) <= uc {
+                                t -= 1;
+                            }
+                            while t + 1 < dy && eval_u(t + 1) > uc {
+                                t += 1;
+                            }
+                            debug_assert!(eval_u(t) == uc + 1 && eval_u(t + 1) == uc);
+                            t
+                        };
+                        if !flip {
+                            let mut uc = last_uc;
+                            while uc >= first_uc {
+                                let t = find_t(uc);
+                                previous = Some((uc + 1, ys + t));
+                                point(&mut previous, uc, ys + t + 1);
+                                uc -= 5;
+                            }
+                        } else {
+                            let mut uc = first_uc;
+                            while uc <= last_uc {
+                                let t = find_t(uc);
+                                previous = Some((uc, ys + t + 1));
+                                point(&mut previous, uc + 1, ys + t);
+                                uc += 5;
+                            }
+                        }
+                    }
                 }
+                let v_last = if flip { ys } else { ys + dy };
+                let u_last = if flip { u0 } else { u_end };
+                previous = Some((u_last, v_last));
             }
         }
     }
@@ -1324,27 +1657,27 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
     a.push((h as u64 * w as u64) as u32);
     a.sort_unstable();
 
-    // Delta-encode, then collapse zero-length runs.
-    let mut p: u32 = 0;
-    for v in a.iter_mut() {
-        let t = *v;
-        *v = v.wrapping_sub(p);
-        p = t;
-    }
+    // Delta-encode and collapse zero-length runs in-place inside `s.a`, then
+    // copy once into an exact-sized `Vec<u32>` (zero `realloc` / slack).
     let k2 = a.len();
-    let mut b: Vec<u32> = Vec::with_capacity(k2);
-    let mut j = 0usize;
-    b.push(a[j]);
-    j += 1;
+    let mut p: u32 = a[0];
+    let mut out_len = 1usize;
+    let mut j = 1usize;
     while j < k2 {
-        if a[j] > 0 {
-            b.push(a[j]);
+        let cur = a[j];
+        let delta = cur.wrapping_sub(p);
+        p = cur;
+        if delta > 0 {
+            a[out_len] = delta;
+            out_len += 1;
             j += 1;
         } else {
             j += 1;
             if j < k2 {
-                let last = b.len() - 1;
-                b[last] = b[last].wrapping_add(a[j]);
+                let next = a[j];
+                let next_delta = next.wrapping_sub(p);
+                p = next;
+                a[out_len - 1] = a[out_len - 1].wrapping_add(next_delta);
                 j += 1;
             }
         }
@@ -1352,7 +1685,7 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
     Rle {
         h,
         w,
-        cnts: tight(b),
+        cnts: a[..out_len].to_vec(),
     }
 }
 
@@ -1424,26 +1757,131 @@ pub fn rle_fr_uncompressed(counts: &[u32], h: u32, w: u32) -> Rle {
     }
 }
 
-/// Boundary mask of an RLE: the mask minus its erosion by `dilation` pixels.
+/// Reusable working buffers for [`rle_to_boundary_view_into`].
+#[derive(Default)]
+pub struct BoundaryScratch {
+    sub: Vec<u8>,
+    cols: Vec<u64>,
+    prefix: Vec<u64>,
+    suffix: Vec<u64>,
+    cur: Vec<u64>,
+    acc: Vec<u64>,
+}
+
+impl BoundaryScratch {
+    /// Release unusually large buffers after a high-resolution mask so worker
+    /// threads do not retain tens of megabytes across calls.
+    pub fn trim(&mut self, max_bytes: usize) {
+        if self.sub.capacity() > max_bytes {
+            self.sub = Vec::new();
+        }
+        let max_words = max_bytes / std::mem::size_of::<u64>();
+        for buf in [
+            &mut self.cols,
+            &mut self.prefix,
+            &mut self.suffix,
+            &mut self.cur,
+            &mut self.acc,
+        ] {
+            if buf.capacity() > max_words {
+                *buf = Vec::new();
+            }
+        }
+    }
+}
+
+/// `dst[i] &= (src >> shift)[i]` for a multi-word bitvector, shifting zeros in
+/// from the high end.
+#[inline]
+fn and_shift_right(dst: &mut [u64], src: &[u64], shift: usize) {
+    let words = dst.len();
+    let ws = shift / 64;
+    let bs = shift & 63;
+    if ws >= words {
+        dst.fill(0);
+        return;
+    }
+    let valid = words - ws;
+    if bs == 0 {
+        for i in 0..valid {
+            dst[i] &= src[i + ws];
+        }
+    } else {
+        let rbs = 64 - bs;
+        for i in 0..valid - 1 {
+            dst[i] &= (src[i + ws] >> bs) | (src[i + ws + 1] << rbs);
+        }
+        dst[valid - 1] &= src[words - 1] >> bs;
+    }
+    dst[valid..].fill(0);
+}
+
+/// `buf[i] &= (buf >> shift)[i]` in place (`shift >= 1`). Ascending `i` only
+/// reads `i + ws >= i`, so it never observes an already-overwritten word.
+#[inline]
+fn and_shift_right_inplace(buf: &mut [u64], shift: usize) {
+    let words = buf.len();
+    let ws = shift / 64;
+    let bs = shift & 63;
+    if ws >= words {
+        buf.fill(0);
+        return;
+    }
+    let valid = words - ws;
+    if bs == 0 {
+        for i in 0..valid {
+            buf[i] &= buf[i + ws];
+        }
+    } else {
+        let rbs = 64 - bs;
+        for i in 0..valid - 1 {
+            buf[i] &= (buf[i + ws] >> bs) | (buf[i + ws + 1] << rbs);
+        }
+        buf[valid - 1] &= buf[words - 1] >> bs;
+    }
+    buf[valid..].fill(0);
+}
+
+std::thread_local! {
+    static BOUNDARY_SCRATCH: std::cell::RefCell<BoundaryScratch> =
+        std::cell::RefCell::new(BoundaryScratch::default());
+}
+
+/// Boundary mask of an [`RleView`], appended into `out` and returned as
+/// `(start, end)` indices into `out`.
 ///
-/// This is the Boundary-IoU construction (Cheng et al., CVPR 2021) as used by
-/// faster-coco-eval, and it is an *extension* — pycocotools has no equivalent.
-/// The erosion uses a 3x3 structuring element applied `dilation` times on a
-/// 1-pixel zero-padded canvas, so mask pixels touching the image border count
-/// as boundary. Preserve the released half-up rounding for positive radii.
-/// In particular a 375x500 mask at 0.02 uses 13 iterations.
-pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
+/// Tracks both the horizontal `[first, end)` column span and vertical
+/// `[y_lo, y_hi)` row span of foreground pixels directly from the run array:
+/// any pixel eroded by a `(2r+1)x(2r+1)` square must lie at least `r` pixels
+/// inside both spans, so masks narrower or shorter than `2r + 1` have an empty
+/// erosion (boundary equals the canonical mask) without decoding. Wider masks
+/// pack the active `[first, end) x [y_lo, y_hi)` rectangle at 1 bit per pixel
+/// and apply separable `(2r+1)x(2r+1)` box erosion (van Herk horizontal AND
+/// followed by binary-doubling vertical shift-AND), then encode the resulting
+/// bitmask straight into `out` using `trailing_zeros` / `trailing_ones`.
+pub fn rle_to_boundary_view_into(
+    rle: RleView<'_>,
+    dilation_ratio: f64,
+    scratch: &mut BoundaryScratch,
+    out: &mut Vec<u32>,
+) -> (usize, usize) {
+    let start_out = out.len();
     let (h, w) = (rle.h as usize, rle.w as usize);
     if h == 0 || w == 0 {
-        return rle.clone();
+        out.extend_from_slice(rle.cnts);
+        return (start_out, out.len());
     }
     let npix = h * w;
-    // Locate the first and last foreground pixels directly from the run array
-    // so exterior zero columns are never decoded, scanned, or re-encoded.
+    // Locate first/last foreground pixel and tight vertical `[y_lo, y_hi)`
+    // bounds directly from the run array so exterior columns and rows are
+    // never decoded, scanned, or eroded.
     let mut p = 0usize;
+    let mut y = 0usize;
     let mut v = 0u8;
     let mut min_p = usize::MAX;
     let mut max_p = 0usize;
+    let mut y_lo = h;
+    let mut y_hi = 0usize;
     let mut canonical = !rle.cnts.is_empty();
     for (i, &c) in rle.cnts.iter().enumerate() {
         let c = c as usize;
@@ -1455,11 +1893,30 @@ pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
             canonical = false;
         }
         let end = raw_end.min(npix);
-        if v == 1 && end > p {
+        let len = end - p;
+        if v == 1 && len > 0 {
             if min_p == usize::MAX {
                 min_p = p;
             }
             max_p = end;
+            if y_lo > 0 || y_hi < h {
+                if len > h - y {
+                    // Foreground run wraps past row `h - 1` into row `0`.
+                    y_lo = 0;
+                    y_hi = h;
+                } else {
+                    y_lo = y_lo.min(y);
+                    y_hi = y_hi.max(y + len);
+                }
+            }
+        }
+        if y_lo > 0 || y_hi < h {
+            if len < h {
+                let ny = y + len;
+                y = if ny >= h { ny - h } else { ny };
+            } else {
+                y = end % h;
+            }
         }
         p = end;
         v ^= 1;
@@ -1471,11 +1928,8 @@ pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
         canonical = false;
     }
     if min_p == usize::MAX {
-        return Rle {
-            h: rle.h,
-            w: rle.w,
-            cnts: vec![npix as u32],
-        };
+        out.push(npix as u32);
+        return (start_out, out.len());
     }
     let img_diag = ((h * h + w * w) as f64).sqrt();
     let radius = ((dilation_ratio * img_diag).round() as usize).max(1);
@@ -1483,33 +1937,78 @@ pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
     let end = (max_p - 1) / h + 1;
     // Repeating a 3x3 erosion r times keeps a pixel exactly when the
     // entire (2r+1)-square around it is foreground, including the zero
-    // exterior. No such square fits when the canvas or occupied column span
-    // is narrower than `2 * radius + 1`.
-    if radius > (h.min(w) - 1) / 2 || end - first < radius * 2 + 1 {
+    // exterior. No such square fits when the canvas or occupied column/row
+    // span is narrower than `2 * radius + 1`.
+    if radius > (h.min(w) - 1) / 2
+        || end - first < radius * 2 + 1
+        || y_hi - y_lo < radius * 2 + 1
+    {
         if canonical {
-            return Rle {
-                h: rle.h,
-                w: rle.w,
-                cnts: tight(rle.cnts.clone()),
-            };
+            out.extend_from_slice(rle.cnts);
+            return (start_out, out.len());
         }
-        let mask = rle.decode();
-        return Rle::encode(&mask, rle.h, rle.w);
+        scratch.sub.clear();
+        scratch.sub.resize(npix, 0);
+        let mut p = 0usize;
+        let mut v = 0u8;
+        for &c in rle.cnts {
+            let next = p.saturating_add(c as usize).min(npix);
+            if v == 1 && next > p {
+                scratch.sub[p..next].fill(1);
+            }
+            p = next;
+            v ^= 1;
+        }
+        let mut enc = RleEncoder::append_to(std::mem::take(out));
+        enc.push_slice(&scratch.sub);
+        *out = enc.finish();
+        return (start_out, out.len());
     }
     let side = radius * 2 + 1;
-    let inner = h - 2 * radius;
+    let active_w = end - first;
+    let active_h = y_hi - y_lo;
+    let words = active_h.div_ceil(64);
+    let total_words = active_w * words;
+    scratch.cols.clear();
+    scratch.cols.resize(total_words, 0);
+    let cols = &mut scratch.cols;
+
+    // Decode foreground runs in `[first, end) x [y_lo, y_hi)` directly into
+    // 1-bit-per-pixel columns.
     let start_pix = first * h;
     let end_pix = end * h;
-    let mut sub = vec![0u8; end_pix - start_pix];
-    // Decode only the active columns `[first, end)` directly into `sub`.
     let mut p = 0usize;
     let mut v = 0u8;
-    for &c in &rle.cnts {
+    for &c in rle.cnts {
         let next = p.saturating_add(c as usize).min(npix);
         if v == 1 && next > start_pix && p < end_pix {
             let lo = p.max(start_pix) - start_pix;
             let hi = next.min(end_pix) - start_pix;
-            sub[lo..hi].fill(1);
+            let mut col = lo / h;
+            let mut row = lo % h;
+            let mut rem = hi - lo;
+            while rem > 0 {
+                let take = rem.min(h - row);
+                let b0 = row - y_lo;
+                let b1 = b0 + take;
+                let w0 = b0 / 64;
+                let w1 = (b1 - 1) / 64;
+                let lo_mask = !0u64 << (b0 & 63);
+                let hi_mask = !0u64 >> ((64 - (b1 & 63)) & 63);
+                let dst = &mut cols[col * words..(col + 1) * words];
+                if w0 == w1 {
+                    dst[w0] |= lo_mask & hi_mask;
+                } else {
+                    dst[w0] |= lo_mask;
+                    for wi in (w0 + 1)..w1 {
+                        dst[wi] = !0u64;
+                    }
+                    dst[w1] |= hi_mask;
+                }
+                rem -= take;
+                col += 1;
+                row = 0;
+            }
         }
         p = next;
         v ^= 1;
@@ -1517,34 +2016,206 @@ pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
             break;
         }
     }
-    let mut across = vec![0usize; inner];
-    for x in 0..end - first {
-        let column = &sub[x * h..(x + 1) * h];
-        let mut zeros = column[..side - 1].iter().filter(|&&v| v == 0).count();
-        for (y, streak) in across.iter_mut().enumerate() {
-            zeros += usize::from(column[y + side - 1] == 0);
-            *streak = if zeros == 0 { *streak + 1 } else { 0 };
-            zeros -= usize::from(column[y] == 0);
+
+    // Separable horizontal box-AND of width `side` via van Herk prefix/suffix
+    // scans in blocks of `side` columns: `h_and[cx] = suffix[cx] & prefix[cx + side - 1]`.
+    scratch.prefix.resize(total_words, 0);
+    scratch.suffix.resize(total_words, 0);
+    let prefix = &mut scratch.prefix;
+    let suffix = &mut scratch.suffix;
+    for b_start in (0..active_w).step_by(side) {
+        let b_end = (b_start + side).min(active_w);
+        prefix[b_start * words..(b_start + 1) * words]
+            .copy_from_slice(&cols[b_start * words..(b_start + 1) * words]);
+        for x in (b_start + 1)..b_end {
+            let prev = (x - 1) * words;
+            let cur_off = x * words;
+            for wi in 0..words {
+                prefix[cur_off + wi] = prefix[prev + wi] & cols[cur_off + wi];
+            }
         }
-        if x >= side - 1 {
-            // This center column has already been read. Future windows
-            // use its vertical result through 'across', never its pixels.
-            let start = (x - radius) * h + radius;
-            for (pixel, &streak) in sub[start..start + inner].iter_mut().zip(&across) {
-                if streak >= side {
-                    *pixel = 0;
-                }
+        let last = b_end - 1;
+        suffix[last * words..(last + 1) * words]
+            .copy_from_slice(&cols[last * words..(last + 1) * words]);
+        for x in (b_start..last).rev() {
+            let next = (x + 1) * words;
+            let cur_off = x * words;
+            for wi in 0..words {
+                suffix[cur_off + wi] = suffix[next + wi] & cols[cur_off + wi];
             }
         }
     }
-    let mut enc = RleEncoder::with_buf(Vec::with_capacity(rle.cnts.len() + 16));
-    enc.push_zeros(start_pix as u32);
-    enc.push_slice(&sub);
-    enc.push_zeros((npix - end_pix) as u32);
+
+    // Separable vertical box-AND of height `side` via binary doubling in
+    // `O(log2(side))` bit-shifts, then clear eroded interior bits in place.
+    scratch.cur.resize(words, 0);
+    scratch.acc.resize(words, 0);
+    let cur = &mut scratch.cur;
+    let acc = &mut scratch.acc;
+    let r_ws = radius / 64;
+    let r_bs = radius & 63;
+    for cx in 0..=active_w - side {
+        let s_off = cx * words;
+        let p_off = (cx + side - 1) * words;
+        let mut any = 0u64;
+        for wi in 0..words {
+            let val = suffix[s_off + wi] & prefix[p_off + wi];
+            cur[wi] = val;
+            any |= val;
+        }
+        if any == 0 {
+            continue;
+        }
+        let mut rem = side;
+        let mut span = 1usize;
+        let mut done = 0usize;
+        while rem > 0 {
+            if rem & 1 != 0 {
+                if done == 0 {
+                    acc[..words].copy_from_slice(&cur[..words]);
+                } else {
+                    and_shift_right(&mut acc[..words], &cur[..words], done);
+                }
+                done += span;
+            }
+            rem >>= 1;
+            if rem > 0 {
+                and_shift_right_inplace(&mut cur[..words], span);
+                span <<= 1;
+            }
+        }
+        let dst = &mut cols[(cx + radius) * words..(cx + radius + 1) * words];
+        if r_bs == 0 {
+            for i in r_ws..words {
+                dst[i] &= !acc[i - r_ws];
+            }
+        } else {
+            let r_rbs = 64 - r_bs;
+            for i in r_ws..words {
+                let lo = acc[i - r_ws] << r_bs;
+                let hi = if i > r_ws {
+                    acc[i - r_ws - 1] >> r_rbs
+                } else {
+                    0
+                };
+                dst[i] &= !(lo | hi);
+            }
+        }
+    }
+
+    // Encode bit-packed boundary columns straight into `out` without decoding
+    // back to a byte array.
+    out.reserve(rle.cnts.len() + 16);
+    let mut cur_val: u8 = 0;
+    let mut cur_run: u32 = start_pix as u32;
+    let top_zeros = y_lo as u32;
+    let bot_zeros = (h - y_hi) as u32;
+    let last_bits = (active_h - (words - 1) * 64) as u32;
+
+    #[inline(always)]
+    fn emit_zeros(n: u32, cur_val: &mut u8, cur_run: &mut u32, out: &mut Vec<u32>) {
+        if n == 0 {
+            return;
+        }
+        if *cur_val == 0 {
+            *cur_run += n;
+        } else {
+            out.push(*cur_run);
+            *cur_val = 0;
+            *cur_run = n;
+        }
+    }
+
+    #[inline(always)]
+    fn emit_ones(n: u32, cur_val: &mut u8, cur_run: &mut u32, out: &mut Vec<u32>) {
+        if *cur_val == 1 {
+            *cur_run += n;
+        } else {
+            out.push(*cur_run);
+            *cur_val = 1;
+            *cur_run = n;
+        }
+    }
+
+    for col in cols.chunks_exact(words) {
+        emit_zeros(top_zeros, &mut cur_val, &mut cur_run, out);
+        for (wi, &word) in col.iter().enumerate() {
+            let nbits = if wi + 1 < words { 64 } else { last_bits };
+            if word == 0 {
+                emit_zeros(nbits, &mut cur_val, &mut cur_run, out);
+                continue;
+            }
+            if nbits == 64 && word == !0u64 {
+                emit_ones(64, &mut cur_val, &mut cur_run, out);
+                continue;
+            }
+            let mut rem_bits = nbits;
+            let mut w_bits = word;
+            while rem_bits > 0 {
+                if cur_val == 0 {
+                    let z = w_bits.trailing_zeros().min(rem_bits);
+                    if z > 0 {
+                        cur_run += z;
+                        rem_bits -= z;
+                        if z == 64 {
+                            break;
+                        }
+                        w_bits >>= z;
+                    }
+                    if rem_bits > 0 {
+                        out.push(cur_run);
+                        cur_val = 1;
+                        cur_run = 0;
+                    }
+                } else {
+                    let o = w_bits.trailing_ones().min(rem_bits);
+                    if o > 0 {
+                        cur_run += o;
+                        rem_bits -= o;
+                        if o == 64 {
+                            break;
+                        }
+                        w_bits >>= o;
+                    }
+                    if rem_bits > 0 {
+                        out.push(cur_run);
+                        cur_val = 0;
+                        cur_run = 0;
+                    }
+                }
+            }
+        }
+        emit_zeros(bot_zeros, &mut cur_val, &mut cur_run, out);
+    }
+    emit_zeros((npix - end_pix) as u32, &mut cur_val, &mut cur_run, out);
+    out.push(cur_run);
+    (start_out, out.len())
+}
+
+/// Boundary mask of an RLE: the mask minus its erosion by `dilation` pixels.
+///
+/// This is the Boundary-IoU construction (Cheng et al., CVPR 2021) as used by
+/// faster-coco-eval, and it is an *extension* — pycocotools has no equivalent.
+/// The erosion uses a 3x3 structuring element applied `dilation` times on a
+/// 1-pixel zero-padded canvas, so mask pixels touching the image border count
+/// as boundary. Preserve the released half-up rounding for positive radii.
+/// In particular a 375x500 mask at 0.02 uses 13 iterations.
+pub fn rle_to_boundary(rle: &Rle, dilation_ratio: f64) -> Rle {
+    let mut cnts = Vec::with_capacity(rle.cnts.len());
+    BOUNDARY_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let view = RleView {
+            h: rle.h,
+            w: rle.w,
+            cnts: &rle.cnts,
+        };
+        rle_to_boundary_view_into(view, dilation_ratio, &mut scratch, &mut cnts);
+        scratch.trim(1_000_000);
+    });
     Rle {
         h: rle.h,
         w: rle.w,
-        cnts: tight(enc.finish()),
+        cnts: tight(cnts),
     }
 }
 
@@ -2880,5 +3551,233 @@ mod tests {
             enc.push_zeros(tail as u32);
             assert_eq!(enc.finish(), encode_reference(&full));
         }
+    }
+
+    #[test]
+    fn bit_packed_boundary_matches_reference_across_word_boundaries() {
+        // Exercise 1-word, 2-word, and 3-word heights (crossing 63/64/65/128/129),
+        // radii crossing 64 bits, thin vertical/horizontal spans, border-touching
+        // regions, and sparse holes against `rle_to_boundary_reference`.
+        let mut seed = 0x51a7_2026u64;
+        let mut next = |m: u32| -> usize {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (((seed >> 33) as u32) % m) as usize
+        };
+        for &(h, w) in &[
+            (63usize, 40usize),
+            (64, 45),
+            (65, 50),
+            (128, 70),
+            (129, 75),
+            (150, 150),
+        ] {
+            for trial in 0..8 {
+                let mut mask = vec![0u8; h * w];
+                match trial {
+                    0 => {
+                        // Thin horizontal stripe (active_h < side).
+                        let y0 = next((h - 4) as u32);
+                        for x in 2..w - 2 {
+                            for y in y0..y0 + 3 {
+                                mask[x * h + y] = 1;
+                            }
+                        }
+                    }
+                    1 => {
+                        // Full-height block touching top, bottom, and right borders.
+                        for x in (w / 3)..w {
+                            for y in 0..h {
+                                mask[x * h + y] = 1;
+                            }
+                        }
+                    }
+                    2 => {
+                        // Solid canvas (touches every border, tests large radius >= 64).
+                        mask.fill(1);
+                    }
+                    _ => {
+                        // Two overlapping rectangles + random single-pixel punctures.
+                        for _ in 0..2 {
+                            let x0 = next((w / 2) as u32);
+                            let y0 = next((h / 2) as u32);
+                            let bw = 5 + next((w - x0 - 4).max(1) as u32);
+                            let bh = 5 + next((h - y0 - 4).max(1) as u32);
+                            for x in x0..(x0 + bw).min(w) {
+                                for y in y0..(y0 + bh).min(h) {
+                                    mask[x * h + y] = 1;
+                                }
+                            }
+                        }
+                        for _ in 0..6 {
+                            let px = next(w as u32);
+                            let py = next(h as u32);
+                            mask[px * h + py] = 0;
+                        }
+                    }
+                }
+                let rle = Rle::encode(&mask, h as u32, w as u32);
+                for &ratio in &[0.005, 0.02, 0.05, 0.15, 0.35] {
+                    assert_eq!(
+                        rle_to_boundary(&rle, ratio),
+                        rle_to_boundary_reference(&rle, ratio),
+                        "h={h} w={w} trial={trial} ratio={ratio}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn steep_edge_polygon_jump_matches_reference() {
+        // Steep edges (dy > dx > 0, positive/negative/flipped/near-vertical)
+        // including negative and out-of-bounds vertices.
+        let polys: &[&[f64]] = &[
+            &[10.0, 2.0, 14.3, 180.7, 45.2, 179.9, 41.1, 3.4],
+            &[-5.4, -10.2, 7.8, 220.6, 52.3, 215.1, 33.9, -4.8],
+            &[20.0, 190.0, 20.0, 5.0, 21.2, 5.0, 22.8, 190.0],
+            &[100.3, 10.1, 98.7, 195.9, 104.2, 195.2, 105.6, 11.4],
+            &[0.1, 0.2, 199.9, 3.1, 196.2, 199.8, 2.4, 194.5],
+        ];
+        for &xy in polys {
+            let actual = rle_fr_poly(xy, 200, 200);
+            let expected = rle_fr_poly_reference(xy, 200, 200);
+            assert_eq!(actual, expected, "poly={xy:?}");
+        }
+    }
+
+    #[test]
+    fn rle_iou_early_abort_is_exact_at_threshold_boundaries() {
+        let mut seed = 0xdead_beef_1234u64;
+        let mut next = |m: u32| -> usize {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (((seed >> 33) as u32) % m) as usize
+        };
+        let (h, w) = (48u32, 48u32);
+        let mut dts = Vec::new();
+        let mut gts = Vec::new();
+        for _ in 0..16 {
+            let mut m = vec![0u8; (h * w) as usize];
+            for _ in 0..3 {
+                let x0 = next(32);
+                let y0 = next(32);
+                let bw = 4 + next(16);
+                let bh = 4 + next(16);
+                for x in x0..(x0 + bw).min(w as usize) {
+                    for y in y0..(y0 + bh).min(h as usize) {
+                        m[x * h as usize + y] = 1;
+                    }
+                }
+            }
+            dts.push(Rle::encode(&m, h, w));
+        }
+        for _ in 0..16 {
+            let mut m = vec![0u8; (h * w) as usize];
+            for _ in 0..3 {
+                let x0 = next(32);
+                let y0 = next(32);
+                let bw = 4 + next(16);
+                let bh = 4 + next(16);
+                for x in x0..(x0 + bw).min(w as usize) {
+                    for y in y0..(y0 + bh).min(h as usize) {
+                        m[x * h as usize + y] = 1;
+                    }
+                }
+            }
+            gts.push(Rle::encode(&m, h, w));
+        }
+        // Test steep-edge polygon path on NaN and huge coordinates (i32::MIN via c_i32):
+        // must not panic in debug or hang in release.
+        for poly in [
+            [f64::NAN, 0.0, 0.0, 100.0, 10.0, 50.0],
+            [1e9, 0.0, 0.0, 100.0, 10.0, 50.0],
+            [-1e9, 0.0, 0.0, 100.0, 10.0, 50.0],
+        ] {
+            let r = rle_fr_poly(&poly, 200, 200);
+            assert_eq!(r.h, 200);
+            assert_eq!(r.w, 200);
+        }
+
+        // Canonical RLE pairs compared against exact geometric reference across
+        // floors and +/- 1 ULP neighbors.
+        let iscrowd: Vec<u8> = (0..gts.len()).map(|i| (i % 3 == 0) as u8).collect();
+        let exact = rle_iou_reference(&dts, &gts, &iscrowd);
+        let dv: Vec<RleView<'_>> = dts
+            .iter()
+            .map(|r| RleView { h: r.h, w: r.w, cnts: &r.cnts })
+            .collect();
+        let gv: Vec<RleView<'_>> = gts
+            .iter()
+            .map(|r| RleView { h: r.h, w: r.w, cnts: &r.cnts })
+            .collect();
+        // Test every unique positive exact IoU and +/- 1 ULP neighbors.
+        let mut floors = vec![0.0, 0.5, 0.75, 0.95, 1.0 - 1e-10];
+        for &v in &exact {
+            if v > 0.0 && v < 1.0 && floors.len() < 40 {
+                floors.push(v);
+                floors.push(f64::from_bits(v.to_bits() + 1));
+                floors.push(f64::from_bits(v.to_bits() - 1));
+            }
+        }
+        let mut out = vec![0.0f64; dts.len() * gts.len()];
+        for floor in floors {
+            rle_iou_views_above(&dv, &gv, &iscrowd, floor, &mut out);
+            for (idx, (&actual, &ref_v)) in out.iter().zip(&exact).enumerate() {
+                if floor == 0.0 || ref_v >= floor {
+                    assert_eq!(
+                        actual.to_bits(),
+                        ref_v.to_bits(),
+                        "floor={floor} idx={idx}: {actual} vs {ref_v}"
+                    );
+                } else {
+                    assert!(
+                        actual < floor,
+                        "floor={floor} idx={idx}: {actual} >= {floor} while exact={ref_v}"
+                    );
+                }
+            }
+        }
+        // Non-canonical RLEs with internal zero-length runs must match
+        // pycocotools' early-stopping `ct == 0` fallback across both crowd
+        // modes and positive/zero floors.
+        let z_cases = [
+            (vec![5u32, 0, 5, 10, 80], vec![5u32, 0, 5, 10, 80], 10u32, 10u32, 0u8, 0.0f64),
+            (vec![5u32, 5, 0, 90], vec![5u32, 5, 0, 90], 10u32, 10u32, 0u8, 1.0f64),
+            (vec![5u32, 5, 0, 90], vec![5u32, 5, 0, 90], 10u32, 10u32, 1u8, 5.0f64 / 95.0),
+        ];
+        for (dc, gc, zh, zw, cr, expected_iou) in z_cases {
+            for floor in [0.0, 0.5, 0.95] {
+                let mut z_out = [0.0f64; 1];
+                rle_iou_views_above(
+                    &[RleView { h: zh, w: zw, cnts: &dc }],
+                    &[RleView { h: zh, w: zw, cnts: &gc }],
+                    &[cr],
+                    floor,
+                    &mut z_out,
+                );
+                assert_eq!(
+                    z_out[0].to_bits(),
+                    expected_iou.to_bits(),
+                    "zero-run RLE mismatch dc={dc:?} gc={gc:?} crowd={cr} floor={floor}"
+                );
+            }
+        }
+        // Malformed mismatched-total RLEs must terminate via fallback and match
+        // pixel-wise union/intersection.
+        let short_d = Rle::new(h, w, vec![10, 20, 30]);
+        let short_g = Rle::new(h, w, vec![5, 25, 100]);
+        let mut m_out = [0.0f64; 1];
+        rle_iou_views_above(
+            &[RleView { h, w, cnts: &short_d.cnts }],
+            &[RleView { h, w, cnts: &short_g.cnts }],
+            &[0],
+            0.0,
+            &mut m_out,
+        );
+        // [10..30) vs [5..30): intersection = 20, union = 25 -> 0.8.
+        assert_eq!(m_out[0], 20.0 / 25.0);
     }
 }

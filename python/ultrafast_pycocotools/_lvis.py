@@ -52,6 +52,76 @@ def frequency_groups(evaluator):
             for freq, group in groups.items()}
 
 
+def collect_compact(evaluator):
+    """Collect LVIS annotations keeping compact snapshots native where possible."""
+    p, gt, dt = evaluator.params, evaluator.cocoGt, evaluator.cocoDt
+    if not p.useCats or p.iouType not in ('bbox', 'segm'):
+        raise ValueError('LVIS supports category-aware bbox and segm evaluation')
+    coco_protocol = evaluator.lvis_protocol == 'coco'
+    if not coco_protocol and (len(p.maxDets) != 1 or p.maxDets[0] <= 0):
+        raise ValueError('LVIS maxDets must contain one positive per-image limit, normally [300]')
+    frequencies = {}
+    for category_id in p.catIds:
+        frequency = gt.cats[category_id].get('frequency')
+        if frequency not in ('r', 'c', 'f'):
+            raise ValueError(f'LVIS category {category_id} needs frequency r, c or f')
+        frequencies[category_id] = frequency
+
+    neg_by_image = []
+    not_exhaustive = []
+    for image_id in p.imgIds:
+        image = gt.imgs[image_id]
+        if not coco_protocol and ('neg_category_ids' not in image or 'not_exhaustive_category_ids' not in image):
+            raise ValueError(f'LVIS image {image_id} needs federated annotation metadata')
+        neg_by_image.append(list(image.get('neg_category_ids', ())))
+        not_exhaustive.extend((image_id, category) for category in image.get('not_exhaustive_category_ids', ()))
+
+    gt_compact = gt._compact
+    gt_info = (gt_compact.lvis_gt_info(p.imgIds, p.catIds, coco_protocol)
+               if gt_compact is not None else None)
+    if gt_info is not None:
+        gt_ignore, pos_pairs = gt_info
+        gts = gt_compact
+    else:
+        gts = gt._eval_annotations(p.imgIds, p.catIds)
+        gt_ignore = [bool(ann.get('iscrowd' if coco_protocol else 'ignore', 0)) for ann in gts]
+        pos_pairs = [(ann['image_id'], ann['category_id']) for ann in gts]
+
+    dt_compact = dt._compact
+    dts = (dt_compact.lvis_filter(
+        p.imgIds, p.catIds, neg_by_image, pos_pairs,
+        None if coco_protocol else p.maxDets[0])
+        if dt_compact is not None and not dt_compact.from_array else None)
+    if dts is None:
+        selected_categories = set(p.catIds)
+        positives = {}
+        for image_id, category_id in pos_pairs:
+            positives.setdefault(image_id, set()).add(category_id)
+        verified_by_image = {
+            image_id: set(negs) | positives.get(image_id, set())
+            for image_id, negs in zip(p.imgIds, neg_by_image)
+        }
+        from .coco import COCO
+        if type(dt) is COCO and dt_compact is not None:
+            dts = dt_compact.lvis_annotations(
+                p.imgIds, selected_categories, verified_by_image,
+                None if coco_protocol else p.maxDets[0])
+        if dts is None:
+            dts = []
+            for image_id in p.imgIds:
+                verified = verified_by_image[image_id]
+                candidates = dt.imgToAnns.get(image_id, [])
+                if not coco_protocol and len(candidates) > p.maxDets[0]:
+                    candidates = sorted(candidates, key=lambda ann: ann['score'], reverse=True)[:p.maxDets[0]]
+                dts.extend(ann for ann in candidates if ann['category_id'] in selected_categories
+                           and ann['category_id'] in verified)
+
+    evaluator._lvis_not_exhaustive = not_exhaustive
+    evaluator._lvis_freq_groups = {label: [i for i, cat in enumerate(p.catIds) if frequencies[cat] == label]
+                                   for label in ('r', 'c', 'f')}
+    return gts, dts, gt_ignore
+
+
 def collect(evaluator, ground_truth):
     p, gt, dt = evaluator.params, evaluator.cocoGt, evaluator.cocoDt
     if not p.useCats or p.iouType not in ('bbox', 'segm'):

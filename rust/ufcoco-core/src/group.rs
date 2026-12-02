@@ -17,6 +17,8 @@
 //! that is not stable silently changes which ground truth a detection claims.
 //! Every sort below is stable for that reason.
 
+use rayon::prelude::*;
+
 /// A contiguous run of annotations belonging to one image within one group.
 #[derive(Clone, Copy, Debug)]
 pub struct Run {
@@ -202,6 +204,71 @@ impl Grouping {
                 write[cat as usize] = (pos + 1) as u32;
                 buckets[pos] = (im, i as u32);
             }
+        }
+
+        if total >= 32_768 && rayon::current_num_threads() > 1 && n_groups > 1 {
+            // Split `buckets` and `order` into disjoint per-category mutable
+            // slices so every category checks/sorts its image runs in parallel
+            // while preserving exact stable annotation order.
+            let mut order: Vec<u32> = vec![0u32; total];
+            let mut slices: Vec<(usize, usize, &mut [(u32, u32)], &mut [u32])> =
+                Vec::with_capacity(n_groups);
+            let mut rem_b = &mut buckets[..];
+            let mut rem_o = &mut order[..];
+            for g in 0..n_groups {
+                let s = offsets[g] as usize;
+                let len = offsets[g + 1] as usize - s;
+                let (bs, rb) = rem_b.split_at_mut(len);
+                let (os, ro) = rem_o.split_at_mut(len);
+                rem_b = rb;
+                rem_o = ro;
+                if len > 0 {
+                    slices.push((g, s, bs, os));
+                }
+            }
+            let per_cat: Vec<(usize, Vec<Run>)> = slices
+                .into_par_iter()
+                .map(|(g, s, slice, out_order)| {
+                    if !slice.windows(2).all(|w| w[0].0 <= w[1].0) {
+                        slice.sort_by_key(|&(im, _)| im);
+                    }
+                    let mut cat_runs = Vec::with_capacity(slice.len().min(64).max(4));
+                    let mut cur_im = slice[0].0;
+                    let mut run_start = s as u32;
+                    for (local_i, &(im, idx)) in slice.iter().enumerate() {
+                        if im != cur_im {
+                            let cur_pos = (s + local_i) as u32;
+                            cat_runs.push(Run {
+                                img_slot: cur_im,
+                                start: run_start,
+                                len: cur_pos - run_start,
+                            });
+                            cur_im = im;
+                            run_start = cur_pos;
+                        }
+                        out_order[local_i] = idx;
+                    }
+                    cat_runs.push(Run {
+                        img_slot: cur_im,
+                        start: run_start,
+                        len: (s + slice.len()) as u32 - run_start,
+                    });
+                    (g, cat_runs)
+                })
+                .collect();
+            let total_runs: usize = per_cat.iter().map(|(_, r)| r.len()).sum();
+            let mut runs: Vec<Run> = Vec::with_capacity(total_runs);
+            let mut group_runs = vec![(0u32, 0u32); n_groups];
+            for (g, cat_runs) in per_cat {
+                let g_start = runs.len() as u32;
+                runs.extend_from_slice(&cat_runs);
+                group_runs[g] = (g_start, runs.len() as u32);
+            }
+            return Grouping {
+                order,
+                runs,
+                group_runs,
+            };
         }
 
         let mut order: Vec<u32> = Vec::with_capacity(total);
@@ -467,5 +534,39 @@ mod tests {
         ];
         let got: Vec<u32> = RunJoin::new(&a, &b).map(|(i, _, _)| i).collect();
         assert_eq!(got, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn parallel_category_grouping_matches_single_thread() {
+        // Exercise `total >= 32_768` parallel path across unsorted images,
+        // dropped entries, and empty categories.
+        let mut seed = 42u64;
+        let mut next = |m: u32| -> u32 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as u32) % m
+        };
+        let n = 40_000usize;
+        let n_groups = 20usize;
+        let img: Vec<u32> = (0..n)
+            .map(|_| if next(30) == 0 { u32::MAX } else { next(500) })
+            .collect();
+        let cat: Vec<u32> = (0..n)
+            .map(|_| {
+                let c = next(n_groups as u32);
+                if c == 7 { 8 } else { c } // leave category 7 empty
+            })
+            .collect();
+        let pool1 = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool4 = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        let g1 = pool1.install(|| Grouping::build(&img, &cat, n_groups, true));
+        let g4 = pool4.install(|| Grouping::build(&img, &cat, n_groups, true));
+        assert_eq!(g1.order, g4.order);
+        assert_eq!(g1.group_runs, g4.group_runs);
+        assert_eq!(g1.runs.len(), g4.runs.len());
+        for (a, b) in g1.runs.iter().zip(&g4.runs) {
+            assert_eq!((a.img_slot, a.start, a.len), (b.img_slot, b.start, b.len));
+        }
     }
 }

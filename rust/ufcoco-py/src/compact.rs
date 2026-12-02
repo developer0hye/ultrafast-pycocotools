@@ -22,6 +22,56 @@ enum Crowd {
     Int(i64),
 }
 
+/// Python `bool(value)` semantics for JSON `ignore` fields.
+struct Truthy(bool);
+impl<'de> Deserialize<'de> for Truthy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct TruthyVisitor;
+        impl<'de> Visitor<'de> for TruthyVisitor {
+            type Value = Truthy;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON ignore flag")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(Truthy(v))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(Truthy(v != 0))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(Truthy(v != 0))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(Truthy(v != 0.0))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(Truthy(false))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Truthy(!v.is_empty()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut non_empty = false;
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    non_empty = true;
+                }
+                Ok(Truthy(non_empty))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut non_empty = false;
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {
+                    non_empty = true;
+                }
+                Ok(Truthy(non_empty))
+            }
+        }
+        d.deserialize_any(TruthyVisitor)
+    }
+}
+
 // Decode directly to f64 without retaining a tagged Number for every coordinate.
 // Integer bounds preserve Python's exact multiplication before conversion to f64.
 struct BboxNumber(f64);
@@ -69,6 +119,8 @@ struct Record<'a> {
     score: Option<f64>,
     #[serde(default)]
     iscrowd: Option<Crowd>,
+    #[serde(default)]
+    ignore: Option<Truthy>,
     // Presence tracking makes duplicate geometry fields take the ordinary JSON
     // loader's last-value path, just like duplicate scalar fields already do.
     #[serde(default, borrow)]
@@ -87,6 +139,7 @@ fn field_present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Erro
 // Detection IDs and areas are derived by loadRes; retain only independent values.
 // Image and category IDs are 32-bit; once any row's ID does not fit, every
 // row's IDs are also kept in a 64-bit side column (see `WideIds`).
+#[derive(Clone, Copy)]
 struct Row {
     image: i32,
     category: i32,
@@ -111,6 +164,7 @@ struct GroundTruth {
     id: i64,
     area: f64,
     crowd: bool,
+    ignore: bool,
 }
 
 // Byte ranges refer to the immutable owned snapshot, never borrowed Python data.
@@ -121,6 +175,10 @@ struct GroundTruth {
 struct PoseRanges {
     points: (u32, u32),
     count: (u32, u32),
+    /// Non-zero when `parse_record_fast` already verified `points` as a flat
+    /// array of this many finite plain-decimal numbers (each `<= 255` bytes,
+    /// no exponent), so discarded pose detections need not rescan the span.
+    verified_plain_count: u16,
 }
 
 const NO_SPAN: (u32, u32) = (u32::MAX, 0);
@@ -130,6 +188,7 @@ impl Default for PoseRanges {
         PoseRanges {
             points: NO_SPAN,
             count: NO_SPAN,
+            verified_plain_count: 0,
         }
     }
 }
@@ -297,6 +356,7 @@ impl ColumnBuilder {
             self.pose.push(PoseRanges {
                 points: span(record.keypoints),
                 count: span(record.num_keypoints),
+                verified_plain_count: 0,
             });
         } else if !self.pose.is_empty() {
             self.pose.push(PoseRanges::default());
@@ -326,6 +386,7 @@ impl ColumnBuilder {
                 Some(Crowd::Int(x)) => x != 0,
                 None => false,
             };
+        let ignore = !self.results && record.ignore.is_some_and(|v| v.0);
         self.boxes.push(bbox);
         self.push_row(
             record.image_id,
@@ -333,7 +394,12 @@ impl ColumnBuilder {
             record.score.unwrap_or(0.0),
         );
         if let Some(fields) = &mut self.ground_truth {
-            fields.push(GroundTruth { id, area, crowd });
+            fields.push(GroundTruth {
+                id,
+                area,
+                crowd,
+                ignore,
+            });
         }
         Ok(())
     }
@@ -354,6 +420,7 @@ impl ColumnBuilder {
             self.pose.push(PoseRanges {
                 points: record.pose_points,
                 count: record.pose_count,
+                verified_plain_count: record.pose_verified_count,
             });
         } else if !self.pose.is_empty() {
             self.pose.push(PoseRanges::default());
@@ -371,10 +438,16 @@ impl ColumnBuilder {
             record.area.unwrap_or(bbox[2] * bbox[3])
         };
         let crowd = !self.results && record.crowd;
+        let ignore = !self.results && record.ignore;
         self.boxes.push(bbox);
         self.push_row(record.image_id, record.category_id, record.score);
         if let Some(fields) = &mut self.ground_truth {
-            fields.push(GroundTruth { id, area, crowd });
+            fields.push(GroundTruth {
+                id,
+                area,
+                crowd,
+                ignore,
+            });
         }
         Ok(())
     }
@@ -455,9 +528,11 @@ struct FastRecord {
     area: Option<f64>,
     score: f64,
     crowd: bool,
+    ignore: bool,
     segm: SegmSpan,
     pose_points: (u32, u32),
     pose_count: (u32, u32),
+    pose_verified_count: u16,
 }
 
 #[inline(always)]
@@ -585,10 +660,14 @@ fn scan_rle_string_swar(raw: &[u8], quote_pos: usize) -> Option<(usize, usize, b
     None
 }
 
-/// Strict RFC 8259 JSON number syntax validator.
+/// Validate one RFC 8259 JSON number at `raw[start..]`, returning
+/// `(end, is_plain_short)` where `is_plain_short` is true iff the token has no
+/// exponent and is at most 255 bytes (so it is guaranteed to parse as a finite
+/// `f64`).
 #[inline]
-fn scan_json_number_rfc8259(raw: &[u8], mut p: usize) -> Option<usize> {
+fn scan_json_number_rfc8259_checked(raw: &[u8], start: usize) -> Option<(usize, bool)> {
     let len = raw.len();
+    let mut p = start;
     if p >= len {
         return None;
     }
@@ -616,6 +695,14 @@ fn scan_json_number_rfc8259(raw: &[u8], mut p: usize) -> Option<usize> {
     if p < len && raw[p] == b'.' {
         p += 1;
         let frac_start = p;
+        while len - p >= 8 {
+            let w = u64::from_le_bytes(raw[p..p + 8].try_into().unwrap());
+            if super::pose_numbers::all_8_ascii_digits(w) {
+                p += 8;
+            } else {
+                break;
+            }
+        }
         while p < len && raw[p].is_ascii_digit() {
             p += 1;
         }
@@ -623,7 +710,9 @@ fn scan_json_number_rfc8259(raw: &[u8], mut p: usize) -> Option<usize> {
             return None;
         }
     }
+    let mut has_exp = false;
     if p < len && (raw[p] == b'e' || raw[p] == b'E') {
+        has_exp = true;
         p += 1;
         if p < len && (raw[p] == b'+' || raw[p] == b'-') {
             p += 1;
@@ -636,28 +725,77 @@ fn scan_json_number_rfc8259(raw: &[u8], mut p: usize) -> Option<usize> {
             return None;
         }
     }
-    Some(p)
+    Some((p, !has_exp && p - start <= 255))
+}
+
+#[inline]
+fn scan_json_number_rfc8259(raw: &[u8], start: usize) -> Option<usize> {
+    scan_json_number_rfc8259_checked(raw, start).map(|(end, _)| end)
 }
 
 /// Validate a flat JSON array of RFC 8259 numbers `[n0, n1, ...]`, returning
-/// the position immediately after `]`.
-fn scan_number_array(raw: &[u8], start: usize) -> Option<usize> {
+/// `(pos_after_closing_bracket, verified_plain_count)` where the count is
+/// non-zero iff every element is a plain decimal of `<= 255` bytes (guaranteed
+/// finite `f64`) and the count fits in `1..=u16::MAX`.
+fn scan_number_array_checked(raw: &[u8], start: usize) -> Option<(usize, u16)> {
     if raw.get(start) != Some(&b'[') {
         return None;
     }
+    if let Some(res) = super::pose_numbers::scan_plain_number_array_simd(raw, start) {
+        return Some(res);
+    }
+    let len = raw.len();
     let mut p = skip_whitespace(raw, start + 1);
     if raw.get(p) == Some(&b']') {
-        return Some(p + 1);
+        return Some((p + 1, 0));
     }
+    let mut count = 0usize;
+    let mut all_plain_short = true;
     loop {
-        p = scan_json_number_rfc8259(raw, p)?;
+        let (next, plain_short) = scan_json_number_rfc8259_checked(raw, p)?;
+        all_plain_short &= plain_short;
+        count += 1;
+        p = next;
+        if p < len {
+            let b = raw[p];
+            if b == b',' {
+                p += 1;
+                if p < len && raw[p] == b' ' {
+                    p += 1;
+                    if p < len && matches!(raw[p], b'0'..=b'9' | b'-') {
+                        continue;
+                    }
+                }
+                p = skip_whitespace(raw, p);
+                continue;
+            }
+            if b == b']' {
+                let verified = if all_plain_short && count <= u16::MAX as usize {
+                    count as u16
+                } else {
+                    0
+                };
+                return Some((p + 1, verified));
+            }
+        }
         p = skip_whitespace(raw, p);
         match raw.get(p) {
             Some(b',') => p = skip_whitespace(raw, p + 1),
-            Some(b']') => return Some(p + 1),
+            Some(b']') => {
+                let verified = if all_plain_short && count <= u16::MAX as usize {
+                    count as u16
+                } else {
+                    0
+                };
+                return Some((p + 1, verified));
+            }
             _ => return None,
         }
     }
+}
+
+fn scan_number_array(raw: &[u8], start: usize) -> Option<usize> {
+    scan_number_array_checked(raw, start).map(|(end, _)| end)
 }
 
 /// Validate a JSON polygon array `[[n, ...], ...]`, returning the position
@@ -827,7 +965,23 @@ fn skip_simple_unknown_value(raw: &[u8], p: usize) -> Option<usize> {
     match raw.get(p)? {
         b'"' => {
             let mut i = p + 1;
-            while i < raw.len() {
+            let len = raw.len();
+            const HI: u64 = 0x8080_8080_8080_8080;
+            const LO: u64 = 0x0101_0101_0101_0101;
+            while len - i >= 8 {
+                let w = u64::from_le_bytes(raw[i..i + 8].try_into().unwrap());
+                let ctrl_or_non_ascii = (w | w.wrapping_sub(0x2020_2020_2020_2020)) & HI;
+                let q = w ^ 0x2222_2222_2222_2222;
+                let has_q = q.wrapping_sub(LO) & !q & HI;
+                let bs = w ^ 0x5c5c_5c5c_5c5c_5c5c;
+                let has_bs = bs.wrapping_sub(LO) & !bs & HI;
+                if (ctrl_or_non_ascii | has_q | has_bs) == 0 {
+                    i += 8;
+                } else {
+                    break;
+                }
+            }
+            while i < len {
                 let b = raw[i];
                 if b == b'"' {
                     return Some(i + 1);
@@ -873,6 +1027,7 @@ fn parse_record_fast(
     const F_SEGM: u16 = 1 << 7;
     const F_KPTS: u16 = 1 << 8;
     const F_NKPT: u16 = 1 << 9;
+    const F_IGNORE: u16 = 1 << 10;
 
     if raw.get(start) != Some(&b'{') {
         return None;
@@ -887,9 +1042,11 @@ fn parse_record_fast(
         area: None,
         score: 0.0,
         crowd: false,
+        ignore: false,
         segm: NO_SEGMENTATION,
         pose_points: NO_SPAN,
         pose_count: NO_SPAN,
+        pose_verified_count: 0,
     };
 
     loop {
@@ -989,9 +1146,10 @@ fn parse_record_fast(
                 if seen & F_KPTS != 0 || !segm_spans {
                     return None;
                 }
-                let next = scan_number_array(raw, p)?;
+                let (next, verified) = scan_number_array_checked(raw, p)?;
                 let off = (raw[p..].as_ptr() as usize - base) as u32;
                 rec.pose_points = (off, (next - p) as u32);
+                rec.pose_verified_count = verified;
                 seen |= F_KPTS;
                 p = next;
             }
@@ -1046,6 +1204,23 @@ fn parse_record_fast(
                     p = next;
                 }
                 seen |= F_CROWD;
+            }
+            b"ignore" => {
+                if seen & F_IGNORE != 0 {
+                    return None;
+                }
+                if raw[p..].starts_with(b"true") {
+                    rec.ignore = true;
+                    p += 4;
+                } else if raw[p..].starts_with(b"false") {
+                    rec.ignore = false;
+                    p += 5;
+                } else {
+                    let (v, next) = parse_i64_fast(raw, p)?;
+                    rec.ignore = v != 0;
+                    p = next;
+                }
+                seen |= F_IGNORE;
             }
             b"caption" => return None,
             _ => {
@@ -1556,6 +1731,10 @@ pub struct CompactBbox {
     /// The array was float32: derived areas and box polygons use float32
     /// arithmetic, as pycocotools does on NumPy float32 scalars.
     float32: bool,
+    /// Optional 1-based original detection IDs preserved across federated LVIS
+    /// filtering (`CompactBbox::lvis_filter`) so `evalImgs` / `per_instance`
+    /// keep exact pre-filter `loadRes` IDs.
+    orig_ids: Option<Vec<i64>>,
 }
 
 /// `(image slot, category slot)` for one file row, or [`UNSELECTED`] when
@@ -1567,19 +1746,187 @@ impl CompactBbox {
     /// Resolve every row's image and category slot once. Each later pass reads
     /// this column instead of repeating two map lookups per row.
     pub(super) fn slots(&self, images: &SlotMap, categories: &SlotMap) -> Vec<Slot> {
-        (0..self.rows.len())
-            .map(|index| self.slot(index, images, categories))
-            .collect()
+        let total = self.rows.len();
+        let fill_chunk = |start: usize, dst: &mut [Slot]| {
+            let mut prev_img = 0i64;
+            let mut prev_img_slot: Option<u32> = None;
+            let mut have_prev = false;
+            for (j, out) in dst.iter_mut().enumerate() {
+                let (image, category) = self.ids(start + j);
+                if !have_prev || image != prev_img {
+                    prev_img = image;
+                    prev_img_slot = images.get(image);
+                    have_prev = true;
+                }
+                *out = match (prev_img_slot, categories.get(category)) {
+                    (Some(im), Some(ca)) => (im, ca),
+                    _ => UNSELECTED,
+                };
+            }
+        };
+        let mut out = vec![UNSELECTED; total];
+        if total >= 65_536 && rayon::current_num_threads() > 1 {
+            const CHUNK: usize = 16_384;
+            out.par_chunks_mut(CHUNK)
+                .enumerate()
+                .for_each(|(chunk_idx, dst)| fill_chunk(chunk_idx * CHUNK, dst));
+        } else {
+            fill_chunk(0, &mut out);
+        }
+        out
     }
 
-    /// The slots of one row; see [`CompactBbox::slots`].
-    #[inline]
-    pub(super) fn slot(&self, index: usize, images: &SlotMap, categories: &SlotMap) -> Slot {
-        let (image, category) = self.ids(index);
-        match (images.get(image), categories.get(category)) {
-            (Some(image), Some(category)) => (image, category),
-            _ => UNSELECTED,
+    /// Resolve scalar instances directly from image/category slot maps, caching
+    /// consecutive `image_id` lookups (typical COCO files group rows by image)
+    /// and parallelizing large detection tables when multi-threaded.
+    pub(super) fn instances_from_maps(
+        &self,
+        is_gt: bool,
+        images: &SlotMap,
+        categories: &SlotMap,
+    ) -> Instances {
+        let total = self.rows.len();
+        if !is_gt
+            && self.ground_truth.is_none()
+            && total >= 65_536
+            && rayon::current_num_threads() > 1
+        {
+            const CHUNK: usize = 16_384;
+            let mut ids = vec![0i64; total];
+            let mut scores = vec![0.0f64; total];
+            let mut areas = vec![0.0f64; total];
+            let mut img_slot = vec![u32::MAX; total];
+            let mut cat_slot = vec![u32::MAX; total];
+            let mut chunks: Vec<(
+                usize,
+                &mut [i64],
+                &mut [f64],
+                &mut [f64],
+                &mut [u32],
+                &mut [u32],
+            )> = Vec::with_capacity(total.div_ceil(CHUNK));
+            let mut rem_ids = &mut ids[..];
+            let mut rem_scores = &mut scores[..];
+            let mut rem_areas = &mut areas[..];
+            let mut rem_img = &mut img_slot[..];
+            let mut rem_cat = &mut cat_slot[..];
+            let mut start = 0usize;
+            while start < total {
+                let len = CHUNK.min(total - start);
+                let (c_ids, r) = rem_ids.split_at_mut(len);
+                rem_ids = r;
+                let (c_scores, r) = rem_scores.split_at_mut(len);
+                rem_scores = r;
+                let (c_areas, r) = rem_areas.split_at_mut(len);
+                rem_areas = r;
+                let (c_img, r) = rem_img.split_at_mut(len);
+                rem_img = r;
+                let (c_cat, r) = rem_cat.split_at_mut(len);
+                rem_cat = r;
+                chunks.push((start, c_ids, c_scores, c_areas, c_img, c_cat));
+                start += len;
+            }
+            let any_unselected = std::sync::atomic::AtomicBool::new(false);
+            chunks
+                .into_par_iter()
+                .for_each(|(start, c_ids, c_scores, c_areas, c_img, c_cat)| {
+                    let mut prev_img = 0i64;
+                    let mut prev_img_slot: Option<u32> = None;
+                    let mut have_prev = false;
+                    let mut local_unselected = false;
+                    for j in 0..c_ids.len() {
+                        let index = start + j;
+                        let (image, category) = self.ids(index);
+                        if !have_prev || image != prev_img {
+                            prev_img = image;
+                            prev_img_slot = images.get(image);
+                            have_prev = true;
+                        }
+                        if let (Some(im), Some(ca)) = (prev_img_slot, categories.get(category)) {
+                            c_img[j] = im;
+                            c_cat[j] = ca;
+                        } else {
+                            local_unselected = true;
+                        }
+                        c_ids[j] = match &self.orig_ids {
+                            Some(ids) => ids[index],
+                            None => index as i64 + 1,
+                        };
+                        c_scores[j] = self.rows[index].score;
+                        c_areas[j] = self.result_area(index);
+                    }
+                    if local_unselected {
+                        any_unselected.store(true, Ordering::Relaxed);
+                    }
+                });
+            if !any_unselected.load(Ordering::Relaxed) {
+                return Instances {
+                    ids,
+                    scores,
+                    areas,
+                    iscrowd: Vec::new(),
+                    ignore: Vec::new(),
+                    lvis_mark: Vec::new(),
+                    bboxes: Vec::new(),
+                    img_slot,
+                    cat_slot,
+                    geom: GeomStore::SharedBboxes(Arc::clone(&self.boxes)),
+                };
+            }
+            let mut write = 0usize;
+            let mut boxes = Vec::with_capacity(total);
+            for i in 0..total {
+                if img_slot[i] != u32::MAX {
+                    ids[write] = ids[i];
+                    scores[write] = scores[i];
+                    areas[write] = areas[i];
+                    img_slot[write] = img_slot[i];
+                    cat_slot[write] = cat_slot[i];
+                    boxes.push(self.boxes[i]);
+                    write += 1;
+                }
+            }
+            ids.truncate(write);
+            scores.truncate(write);
+            areas.truncate(write);
+            img_slot.truncate(write);
+            cat_slot.truncate(write);
+            if write * 2 < total {
+                ids.shrink_to_fit();
+                scores.shrink_to_fit();
+                areas.shrink_to_fit();
+                img_slot.shrink_to_fit();
+                cat_slot.shrink_to_fit();
+                boxes.shrink_to_fit();
+            }
+            return Instances {
+                ids,
+                scores,
+                areas,
+                iscrowd: Vec::new(),
+                ignore: Vec::new(),
+                lvis_mark: Vec::new(),
+                bboxes: Vec::new(),
+                img_slot,
+                cat_slot,
+                geom: GeomStore::Bboxes(boxes),
+            };
         }
+        let mut prev_img = 0i64;
+        let mut prev_img_slot: Option<u32> = None;
+        let mut have_prev = false;
+        self.instances(is_gt, |index| {
+            let (image, category) = self.ids(index);
+            if !have_prev || image != prev_img {
+                prev_img = image;
+                prev_img_slot = images.get(image);
+                have_prev = true;
+            }
+            match (prev_img_slot, categories.get(category)) {
+                (Some(im), Some(ca)) => (im, ca),
+                _ => UNSELECTED,
+            }
+        })
     }
 
     /// `(image_id, category_id)` of row `index`.
@@ -1622,7 +1969,7 @@ impl CompactBbox {
     /// Scalar instances of the selected rows; `slot` gives each row's slots.
     /// Scans `self.rows` once, sharing `self.boxes` when every row is selected
     /// and materialising a filtered box vector only once a row is skipped.
-    pub fn instances(&self, is_gt: bool, slot: impl Fn(usize) -> Slot) -> Instances {
+    pub fn instances(&self, is_gt: bool, mut slot: impl FnMut(usize) -> Slot) -> Instances {
         let total = self.rows.len();
         let mut out = Instances {
             ids: Vec::with_capacity(total),
@@ -1660,7 +2007,13 @@ impl CompactBbox {
                     let gt = &fields[index];
                     (gt.id, gt.area, gt.crowd)
                 }
-                None => (index as i64 + 1, self.result_area(index), false),
+                None => (
+                    self.orig_ids
+                        .as_ref()
+                        .map_or(index as i64 + 1, |ids| ids[index]),
+                    self.result_area(index),
+                    false,
+                ),
             };
             out.ids.push(id);
             out.img_slot.push(image);
@@ -1759,16 +2112,24 @@ impl CompactBbox {
         data.resize(retained.len() * joints * 2, 0.0);
         let parse = |index: usize, destination: &mut [f64]| -> Result<(), serde_json::Error> {
             let ranges = &self.pose[index];
-            let range = ranges.points().unwrap();
-            let raw = &self.raw[range.clone()];
-            if !super::pose_numbers::decode(raw, destination, joints) {
-                let mut de = serde_json::Deserializer::from_slice(raw);
-                CoordinateSlice {
-                    destination,
-                    joints,
+            let verified = ranges.verified_plain_count as usize == joints * 3;
+            if !(destination.is_empty() && verified) {
+                let range = ranges.points().unwrap();
+                let raw = &self.raw[range.clone()];
+                let ok = if verified && !destination.is_empty() {
+                    super::pose_numbers::decode_verified_plain(raw, destination, joints)
+                } else {
+                    super::pose_numbers::decode(raw, destination, joints)
+                };
+                if !ok {
+                    let mut de = serde_json::Deserializer::from_slice(raw);
+                    CoordinateSlice {
+                        destination,
+                        joints,
+                    }
+                    .deserialize(&mut de)?;
+                    de.end()?;
                 }
-                .deserialize(&mut de)?;
-                de.end()?;
             }
             if let Some(range) = ranges.count() {
                 serde_json::from_slice::<Crowd>(&self.raw[range.clone()])?;
@@ -1793,6 +2154,129 @@ impl CompactBbox {
         Ok(true)
     }
 
+    /// Decode GT keypoint spans straight into disjoint final slices using
+    /// `pose_numbers::decode_gt`, falling back per-row to serde_json on
+    /// unusual syntax. Matches the sequential GT path's `num_keypoints`
+    /// `ignore` semantics.
+    fn parallel_pose_gt(&self, out: &mut Instances, slots: &[Slot]) -> PyResult<bool> {
+        let rows: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &slot)| (slot != UNSELECTED).then_some(index))
+            .collect();
+        if rows.is_empty()
+            || rows
+                .iter()
+                .any(|&i| self.pose.get(i).and_then(|r| r.points()).is_none())
+        {
+            return Ok(false);
+        }
+        let mut joints = 0;
+        let mut scratch = Vec::new();
+        let mut vis_scratch = Vec::new();
+        let range = self.pose[rows[0]].points().unwrap();
+        let mut de = serde_json::Deserializer::from_slice(&self.raw[range.clone()]);
+        KeypointCoordinates::<false> {
+            data: &mut scratch,
+            visible: &mut vis_scratch,
+            k: &mut joints,
+            is_gt: false,
+            instances: 0,
+        }
+        .deserialize(&mut de)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        if joints == 0 {
+            return Ok(false);
+        }
+        let GeomStore::Keypoints {
+            data, visible, k, ..
+        } = &mut out.geom
+        else {
+            unreachable!()
+        };
+        *k = joints;
+        out.bboxes.reserve_exact(rows.len());
+        for &index in &rows {
+            out.bboxes.push(self.boxes[index]);
+        }
+        data.resize(rows.len() * joints * 2, 0.0);
+        visible.resize(rows.len() * joints, false);
+
+        let parse_row = |index: usize,
+                         xy_dst: &mut [f64],
+                         vis_dst: &mut [bool],
+                         ig: &mut bool|
+         -> Result<(), serde_json::Error> {
+            let ranges = &self.pose[index];
+            let range = ranges.points().unwrap();
+            let raw = &self.raw[range.clone()];
+            if !super::pose_numbers::decode_gt(raw, xy_dst, vis_dst, joints) {
+                let mut row_xy = Vec::with_capacity(joints * 2);
+                let mut row_vis = Vec::with_capacity(joints);
+                let mut row_k = joints;
+                let mut de = serde_json::Deserializer::from_slice(raw);
+                KeypointCoordinates::<true> {
+                    data: &mut row_xy,
+                    visible: &mut row_vis,
+                    k: &mut row_k,
+                    is_gt: true,
+                    instances: 1,
+                }
+                .deserialize(&mut de)?;
+                de.end()?;
+                xy_dst.copy_from_slice(&row_xy);
+                vis_dst.copy_from_slice(&row_vis);
+            }
+            let has_keypoints = match ranges.count() {
+                Some(range) => {
+                    let bytes = &self.raw[range.clone()];
+                    if bytes == b"true" {
+                        true
+                    } else if bytes == b"false" {
+                        false
+                    } else if let Some((v, end)) = parse_i64_fast(bytes, 0) {
+                        if end == bytes.len() {
+                            v != 0
+                        } else {
+                            match serde_json::from_slice::<Crowd>(bytes)? {
+                                Crowd::Bool(b) => b,
+                                Crowd::Int(n) => n != 0,
+                            }
+                        }
+                    } else {
+                        match serde_json::from_slice::<Crowd>(bytes)? {
+                            Crowd::Bool(b) => b,
+                            Crowd::Int(n) => n != 0,
+                        }
+                    }
+                }
+                None => false,
+            };
+            *ig |= !has_keypoints;
+            Ok(())
+        };
+
+        let result = if rows.len() >= 1024 && rayon::current_num_threads() > 1 {
+            data.par_chunks_mut(joints * 2)
+                .zip(visible.par_chunks_mut(joints))
+                .zip(out.ignore.par_iter_mut())
+                .zip(rows.par_iter())
+                .try_for_each(|(((xy_dst, vis_dst), ig), &index)| {
+                    parse_row(index, xy_dst, vis_dst, ig)
+                })
+        } else {
+            data.chunks_exact_mut(joints * 2)
+                .zip(visible.chunks_exact_mut(joints))
+                .zip(out.ignore.iter_mut())
+                .zip(rows.iter())
+                .try_for_each(|(((xy_dst, vis_dst), ig), &index)| {
+                    parse_row(index, xy_dst, vis_dst, ig)
+                })
+        };
+        result.map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(true)
+    }
+
     fn pose_instances(
         &self,
         out: &mut Instances,
@@ -1800,6 +2284,9 @@ impl CompactBbox {
         slots: &[Slot],
         keep: Option<&[bool]>,
     ) -> PyResult<()> {
+        if is_gt && self.parallel_pose_gt(out, slots)? {
+            return Ok(());
+        }
         if !is_gt && self.parallel_pose_detections(out, slots, keep.unwrap())? {
             return Ok(());
         }
@@ -2028,11 +2515,29 @@ impl CompactBbox {
         max_det: usize,
     ) -> PyResult<Instances> {
         let mut out = self.instances(is_gt, |index| slots[index]);
-        out.geom = super::new_geometry(out.len(), kind);
+        out.geom = super::new_geometry(out.len(), kind, boundary_dilation);
         if kind == IouType::Keypoints {
             let start = Instant::now();
             let keep = (!is_gt).then(|| {
-                ufcoco_core::eval::detection_geometry_keep(&out, categories, use_cats, max_det)
+                let mut keep =
+                    ufcoco_core::eval::detection_geometry_keep(&out, categories, use_cats, max_det);
+                if let Some(groups) = opposing_groups {
+                    // Cells without ground truth never invoke `compute_oks`, so
+                    // skip materializing coordinates (while still validating
+                    // syntax, arity and finite bounds in `pose_instances`).
+                    for (selected, retain) in keep.iter_mut().enumerate() {
+                        if *retain {
+                            let group = (
+                                out.img_slot[selected],
+                                if use_cats { out.cat_slot[selected] } else { 0 },
+                            );
+                            if !groups.contains(&group) {
+                                *retain = false;
+                            }
+                        }
+                    }
+                }
+                keep
             });
             self.pose_instances(&mut out, is_gt, slots, keep.as_deref())?;
             let counter = if is_gt {
@@ -2050,7 +2555,7 @@ impl CompactBbox {
         // Image sizes by slot, so the per-row geometry pass needs no hashing.
         let sizes: Vec<Option<(u32, u32)>> =
             image_ids.iter().map(|id| sizes.get(id).copied()).collect();
-        if let (IouType::Segm, Some(spans)) = (kind, &self.segm) {
+        if let (IouType::Segm | IouType::Boundary, Some(spans)) = (kind, &self.segm) {
             let start = Instant::now();
             let masks = self.span_masks(
                 spans,
@@ -2060,9 +2565,17 @@ impl CompactBbox {
                 use_cats,
                 detection_keep.as_deref(),
             )?;
-            out.geom = GeomStore::EncodedMasks {
+            let encoded = GeomStore::EncodedMasks {
                 raw: Arc::clone(&self.raw),
                 masks,
+            };
+            out.geom = if kind == IouType::Boundary {
+                GeomStore::LazyBoundaries {
+                    masks: Box::new(encoded),
+                    dilation_ratio: boundary_dilation,
+                }
+            } else {
+                encoded
             };
             let counter = if is_gt {
                 &timings.gt_read_ns
@@ -2075,13 +2588,7 @@ impl CompactBbox {
         std::thread::scope(|scope| -> PyResult<()> {
             let (tx, rx) = std::sync::mpsc::sync_channel(2);
             let worker = scope.spawn(|| {
-                super::rasterise_chunks(
-                    rx,
-                    kind == IouType::Boundary,
-                    boundary_dilation,
-                    timings,
-                    mask_count,
-                )
+                super::rasterise_chunks(rx, false, boundary_dilation, timings, mask_count)
             });
             let start = Instant::now();
             let mut geometry = GeometryRows {
@@ -2543,6 +3050,208 @@ impl<'de> Visitor<'de> for &mut GeometryRows<'_> {
 
 #[pymethods]
 impl CompactBbox {
+    /// Extract LVIS ground-truth ignore flags (in exact compact selection order)
+    /// and positive `(image_id, category_id)` pairs without materialising Python
+    /// annotation dicts.
+    fn lvis_gt_info(
+        &self,
+        py: Python<'_>,
+        image_ids: Vec<i64>,
+        cat_ids: Vec<i64>,
+        coco_protocol: bool,
+    ) -> PyResult<Option<(Vec<bool>, Vec<(i64, i64)>)>> {
+        let Some(gts) = &self.ground_truth else {
+            return Ok(None);
+        };
+        Ok(Some(py.detach(|| {
+            let img_map = SlotMap::from_ids(&image_ids);
+            let cat_map = SlotMap::from_ids(&cat_ids);
+            let mut gt_ignore = Vec::new();
+            let mut pos_pairs = Vec::new();
+            let mut prev_img = 0i64;
+            let mut prev_img_slot: Option<u32> = None;
+            let mut have_prev = false;
+            for (index, gt) in gts.iter().enumerate() {
+                let (image, category) = self.ids(index);
+                if !have_prev || image != prev_img {
+                    prev_img = image;
+                    prev_img_slot = img_map.get(image);
+                    have_prev = true;
+                }
+                if prev_img_slot.is_some() && cat_map.get(category).is_some() {
+                    gt_ignore.push(if coco_protocol { gt.crowd } else { gt.ignore });
+                    pos_pairs.push((image, category));
+                }
+            }
+            (gt_ignore, pos_pairs)
+        })))
+    }
+
+    /// Filter detections under federated LVIS rules into a compact snapshot
+    /// sharing the immutable JSON bytes and mask spans, without re-parsing
+    /// JSON or materialising Python dicts. Preserves exact pre-filter 1-based
+    /// detection IDs (`orig_ids`) and official global per-image cap order.
+    fn lvis_filter(
+        &self,
+        py: Python<'_>,
+        image_ids: Vec<i64>,
+        cat_ids: Vec<i64>,
+        neg_by_image: Vec<Vec<i64>>,
+        pos_pairs: Vec<(i64, i64)>,
+        max_det: Option<usize>,
+    ) -> PyResult<Option<CompactBbox>> {
+        // Filtering reorders/subsets rows relative to `self.raw`, so mask
+        // extraction requires per-row `segm` spans (absent on >= 4 GiB files).
+        if !self.results || self.from_array || self.segm.is_none() {
+            return Ok(None);
+        }
+        if neg_by_image.len() != image_ids.len() {
+            return Err(PyValueError::new_err(
+                "neg_by_image length must match image_ids",
+            ));
+        }
+        Ok(Some(py.detach(|| {
+            let img_map = SlotMap::from_ids(&image_ids);
+            let cat_map = SlotMap::from_ids(&cat_ids);
+            let n_imgs = image_ids.len();
+            let n_cats = cat_ids.len();
+            let words = n_cats.div_ceil(64);
+            enum Verified {
+                Bits { words: usize, data: Vec<u64> },
+                Set(HashSet<(u32, u32)>),
+            }
+            impl Verified {
+                #[inline]
+                fn contains(&self, is: u32, cs: u32) -> bool {
+                    match self {
+                        Verified::Bits { words, data } => {
+                            let idx = is as usize * *words + (cs as usize >> 6);
+                            (data[idx] >> (cs & 63)) & 1 != 0
+                        }
+                        Verified::Set(set) => set.contains(&(is, cs)),
+                    }
+                }
+            }
+            let verified = if let Some(total_words) =
+                n_imgs.checked_mul(words).filter(|&w| w <= 8_000_000)
+            {
+                let mut data = vec![0u64; total_words];
+                for (is, negs) in neg_by_image.iter().enumerate() {
+                    let row = is * words;
+                    for &c in negs {
+                        if let Some(cs) = cat_map.get(c) {
+                            data[row + (cs as usize >> 6)] |= 1u64 << (cs & 63);
+                        }
+                    }
+                }
+                for &(image, category) in &pos_pairs {
+                    if let (Some(is), Some(cs)) = (img_map.get(image), cat_map.get(category)) {
+                        data[is as usize * words + (cs as usize >> 6)] |= 1u64 << (cs & 63);
+                    }
+                }
+                Verified::Bits { words, data }
+            } else {
+                let mut set = HashSet::new();
+                for (is, negs) in neg_by_image.iter().enumerate() {
+                    for &c in negs {
+                        if let Some(cs) = cat_map.get(c) {
+                            set.insert((is as u32, cs));
+                        }
+                    }
+                }
+                for &(image, category) in &pos_pairs {
+                    if let (Some(is), Some(cs)) = (img_map.get(image), cat_map.get(category)) {
+                        set.insert((is, cs));
+                    }
+                }
+                Verified::Set(set)
+            };
+
+            let mut selected: Vec<usize> = Vec::new();
+            let mut prev_img = 0i64;
+            let mut prev_img_slot: Option<u32> = None;
+            let mut have_prev = false;
+            if let Some(cap) = max_det {
+                let mut by_image: Vec<Vec<usize>> = vec![Vec::new(); n_imgs];
+                for index in 0..self.rows.len() {
+                    let (image, _) = self.ids(index);
+                    if !have_prev || image != prev_img {
+                        prev_img = image;
+                        prev_img_slot = img_map.get(image);
+                        have_prev = true;
+                    }
+                    if let Some(is) = prev_img_slot {
+                        by_image[is as usize].push(index);
+                    }
+                }
+                for (is, mut indices) in by_image.into_iter().enumerate() {
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    if indices.len() > cap {
+                        indices.sort_by(|&a, &b| {
+                            let (sa, sb) = (self.rows[a].score, self.rows[b].score);
+                            sb.partial_cmp(&sa)
+                                .unwrap_or_else(|| sa.is_nan().cmp(&sb.is_nan()))
+                        });
+                        indices.truncate(cap);
+                    }
+                    let is_u32 = is as u32;
+                    selected.extend(indices.into_iter().filter(|&index| {
+                        cat_map
+                            .get(self.ids(index).1)
+                            .is_some_and(|cs| verified.contains(is_u32, cs))
+                    }));
+                }
+            } else {
+                for index in 0..self.rows.len() {
+                    let (image, category) = self.ids(index);
+                    if !have_prev || image != prev_img {
+                        prev_img = image;
+                        prev_img_slot = img_map.get(image);
+                        have_prev = true;
+                    }
+                    if let (Some(is), Some(cs)) = (prev_img_slot, cat_map.get(category)) {
+                        if verified.contains(is, cs) {
+                            selected.push(index);
+                        }
+                    }
+                }
+            }
+
+            let rows: Vec<Row> = selected.iter().map(|&i| self.rows[i]).collect();
+            let wide: WideIds = self
+                .wide
+                .as_ref()
+                .map(|w| selected.iter().map(|&i| w[i]).collect());
+            let boxes: Vec<[f64; 4]> = selected.iter().map(|&i| self.boxes[i]).collect();
+            let segm: Option<Vec<SegmSpan>> = self.segm.as_ref().map(|spans| {
+                if spans.is_empty() {
+                    Vec::new()
+                } else {
+                    selected
+                        .iter()
+                        .map(|&i| spans.get(i).copied().unwrap_or(NO_SEGMENTATION))
+                        .collect()
+                }
+            });
+            let orig_ids: Vec<i64> = selected.iter().map(|&i| i as i64 + 1).collect();
+            CompactBbox {
+                raw: Arc::clone(&self.raw),
+                rows,
+                wide,
+                ground_truth: None,
+                boxes: Arc::new(boxes),
+                results: true,
+                pose: Vec::new(),
+                segm,
+                from_array: false,
+                float32: self.float32,
+                orig_ids: Some(orig_ids),
+            }
+        })))
+    }
+
     /// Materialize only federated detections, without building the public
     /// annotation indexes or releasing the immutable snapshot. The official
     /// global image cap precedes category/federated filtering.
@@ -2773,6 +3482,7 @@ pub fn load_compact_bbox(
             segm: segm_spans.then_some(segm),
             from_array: false,
             float32: false,
+            orig_ids: None,
         },
     ))
 }
@@ -2818,6 +3528,7 @@ fn compact_from_rows<T: Copy + Into<f64>>(
         segm: Some(Vec::new()),
         from_array: true,
         float32,
+        orig_ids: None,
     })
 }
 

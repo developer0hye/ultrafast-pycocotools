@@ -190,3 +190,388 @@ fn polygons_defer_everything_else_to_serde() {
         );
     }
 }
+
+#[test]
+fn eisel_lemire_high_precision_and_leading_zero_decimals_match_serde_bits() {
+    let cases = [
+        // 16-19 significant digits with leading fractional zeros (LVIS/YOLO scores & coords).
+        "0.0006349004106596112",
+        "0.00000000000012345678901234567",
+        "-0.000012345678901234567",
+        "123.4567890123456789",
+        "639.9999999999999",
+        "0.1234567890123456789",
+        "0.99999999999999994",
+        "0.99999999999999995",
+        "9007199254740992.5",
+        "9007199254740993.0",
+        "9007199254740993.25",
+        "18446744073709551.5",
+        // Halfway / near-halfway tie-to-even boundaries.
+        "0.500000000000000055511151231257827021181583404541015625",
+        "1.00000000000000011102230246251565404236316680908203125",
+        "0.0000000000000000000001",
+    ];
+    let payload = format!(
+        "[{}]",
+        cases
+            .iter()
+            .map(|c| format!("{c}, {c}, 0.9999999999999999"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let expected: Vec<f64> = serde_json::from_str(&payload).unwrap();
+    let joints = cases.len();
+    let mut actual = vec![0.0; joints * 2];
+    assert!(pose_numbers::decode(
+        payload.as_bytes(),
+        &mut actual,
+        joints
+    ));
+    for j in 0..joints {
+        assert_eq!(
+            actual[j * 2].to_bits(),
+            expected[j * 3].to_bits(),
+            "case {}",
+            cases[j]
+        );
+        assert_eq!(
+            actual[j * 2 + 1].to_bits(),
+            expected[j * 3 + 1].to_bits(),
+            "case {}",
+            cases[j]
+        );
+    }
+    // Pure integers > 2^53 must NOT be accepted by `scan_clinger_at` so
+    // `BboxNumber`'s strict 2^53 integer bound stays enforced by serde_json.
+    for huge_int in ["9007199254740993", "-9007199254740993", "999999999999999999"] {
+        assert!(
+            pose_numbers::scan_clinger_at(huge_int.as_bytes(), 0).is_none(),
+            "scan_clinger_at should defer pure integer > 2^53: {huge_int}"
+        );
+    }
+}
+
+#[test]
+fn swar_count_leading_digits_and_decode_gt_are_exact() {
+    // Verify `count_leading_digits` for every byte 0..=255 at every lane 0..8.
+    for lane in 0..8usize {
+        for byte in 0u8..=255u8 {
+            let mut buf = [b'7'; 8];
+            buf[lane] = byte;
+            let expected = if byte.is_ascii_digit() { 8 } else { lane };
+            let got = pose_numbers::count_leading_digits(u64::from_le_bytes(buf));
+            assert_eq!(got, expected, "lane={lane} byte={byte:#x}");
+        }
+    }
+    // Verify `decode_gt` matches `serde_json` for coordinates and `v > 0.0` flags.
+    let payload = "[0, 0, 0, 251, 312, 2, 565.9924926757812, 68.13778686523438, 1.0, -3.5, 0.0006349004106596112, -0.0, 12.25, 34.75, true, 5, 6, false]";
+    let expected_vals: Vec<serde_json::Value> = serde_json::from_str(payload).unwrap();
+    let joints = expected_vals.len() / 3;
+    let mut xy = vec![0.0; joints * 2];
+    let mut vis = vec![false; joints];
+    assert!(pose_numbers::decode_gt(
+        payload.as_bytes(),
+        &mut xy,
+        &mut vis,
+        joints
+    ));
+    let as_f64 = |v: &serde_json::Value| match v {
+        serde_json::Value::Number(n) => n.as_f64().unwrap(),
+        serde_json::Value::Bool(b) => u8::from(*b) as f64,
+        _ => panic!("unexpected value"),
+    };
+    for j in 0..joints {
+        assert_eq!(xy[j * 2].to_bits(), as_f64(&expected_vals[j * 3]).to_bits());
+        assert_eq!(
+            xy[j * 2 + 1].to_bits(),
+            as_f64(&expected_vals[j * 3 + 1]).to_bits()
+        );
+        assert_eq!(vis[j], as_f64(&expected_vals[j * 3 + 2]) > 0.0);
+    }
+    // Arity mismatch / bad token must return false so caller falls back to serde.
+    assert!(!pose_numbers::decode_gt(
+        b"[1, 2, 3, 4]",
+        &mut vec![0.0; 2],
+        &mut vec![false; 1],
+        1
+    ));
+    assert!(!pose_numbers::decode_gt(
+        b"[1, 2, null]",
+        &mut vec![0.0; 2],
+        &mut vec![false; 1],
+        1
+    ));
+}
+
+#[test]
+fn simd_plain_number_array_scanner_matches_rfc8259_at_all_alignments() {
+    let suffix = ", \"score\": 0.99, \"extra\": [1.2.3, 00]}          ";
+    let valid_cases: &[(&str, u16)] = &[
+        ("[]", 0),
+        ("[0]", 1),
+        ("[1]", 1),
+        ("[0.0]", 1),
+        ("[0.00]", 1),
+        ("[10]", 1),
+        ("[1000.0001]", 1),
+        ("[0, 0, 0]", 3),
+        ("[0,0,0]", 3),
+        ("[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]", 8),
+        ("[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0]", 10),
+        ("[1234567890123450]", 1),
+        ("[1234567890123456, 0, 0.5, 100.00]", 4),
+        (
+            "[565.9924926757812, 68.13778686523438, 0.6566145420074463, 0, 0.0006349004106596112, 1.0]",
+            6,
+        ),
+    ];
+    for &(arr, expected_count) in valid_cases {
+        for pad in 0..16 {
+            let mut buf = vec![b' '; pad];
+            buf.extend_from_slice(arr.as_bytes());
+            buf.extend_from_slice(suffix.as_bytes());
+            let got = pose_numbers::scan_plain_number_array_simd(&buf, pad);
+            #[cfg(any(
+                all(target_arch = "aarch64", target_endian = "little"),
+                target_arch = "x86_64"
+            ))]
+            assert_eq!(
+                got,
+                Some((pad + arr.len(), expected_count)),
+                "valid case {arr} at pad={pad}"
+            );
+            #[cfg(not(any(
+                all(target_arch = "aarch64", target_endian = "little"),
+                target_arch = "x86_64"
+            )))]
+            assert_eq!(got, None);
+        }
+    }
+
+    // Long 51-element pose-like array spanning ~15 64-byte SIMD chunks.
+    let mut pose_arr = String::from("[");
+    for j in 0..17 {
+        if j > 0 {
+            pose_arr.push_str(", ");
+        }
+        pose_arr.push_str(&format!(
+            "{}.{j:013}, {}.{j:013}, 0.65661454200744{:02}",
+            100 + j * 17,
+            200 + j * 13,
+            j
+        ));
+    }
+    pose_arr.push(']');
+    for pad in 0..16 {
+        let mut buf = vec![b' '; pad];
+        buf.extend_from_slice(pose_arr.as_bytes());
+        buf.extend_from_slice(suffix.as_bytes());
+        let got = pose_numbers::scan_plain_number_array_simd(&buf, pad);
+        #[cfg(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        ))]
+        assert_eq!(got, Some((pad + pose_arr.len(), 51)), "pose pad={pad}");
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )))]
+        assert_eq!(got, None);
+    }
+
+    // Invalid JSON or non-plain numbers must NEVER be accepted by SIMD scanner.
+    let long_260 = format!("[{}]", "9".repeat(260));
+    let long_256_second = format!("[1, {}]", "9".repeat(256));
+    let rejected: Vec<&[u8]> = vec![
+        b"[00]",
+        b"[01]",
+        b"[1, 00]",
+        b"[1,00]",
+        b"[1, 01.5]",
+        b"[0.5, 00.5]",
+        b"[123456789012, 00]",
+        b"[1234567890123, 00]",
+        b"[12345678901234, 00]",
+        b"[123456789012345, 00]",
+        b"[1.2.3]",
+        b"[1..2]",
+        b"[0.1, 2.3.4]",
+        b"[1.23456789012345.6]",
+        b"[1.234567890123456.7]",
+        b"[0.1, 0.2.3, 0.4]",
+        b"[.5]",
+        b"[5.]",
+        b"[1, .5]",
+        b"[1, 5.]",
+        b"[1., 2]",
+        b"[1.2, 3., 4]",
+        b"[,]",
+        b"[1,]",
+        b"[1, ]",
+        b"[1,,2]",
+        b"[1, ,2]",
+        b"[1,  2]",
+        b"[ 1, 2]",
+        b"[1, 2 ]",
+        b"[1 2]",
+        b"[1 ,2]",
+        b"[-1, 2]",
+        b"[1, -0.5]",
+        b"[1e5, 2]",
+        b"[1E-5, 2]",
+        b"[1,\n2]",
+        b"[1,\t2]",
+        b"[true]",
+        b"[null]",
+        b"[\"1\"]",
+        b"[[1]]",
+        b"[1, a]",
+        b"[1, \xff]",
+        long_260.as_bytes(),
+        long_256_second.as_bytes(),
+    ];
+    for raw in rejected {
+        for pad in 0..16 {
+            let mut buf = vec![b' '; pad];
+            buf.extend_from_slice(raw);
+            buf.extend_from_slice(suffix.as_bytes());
+            assert_eq!(
+                pose_numbers::scan_plain_number_array_simd(&buf, pad),
+                None,
+                "must reject {:?} at pad={pad}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+    }
+
+    // Verify 64-byte chunk boundary crossings for leading zero, double dot,
+    // and exact 255 vs 256 byte token length limits.
+    for lead_len in [61usize, 62, 63, 64, 65] {
+        let prefix_digits = "1".repeat(lead_len);
+        // Leading zero crossing 64-byte boundary: `[111...1, 00]` / `[111...1,00]`.
+        for bad in [
+            format!("[{prefix_digits}, 00]"),
+            format!("[{prefix_digits},00]"),
+            format!("[{prefix_digits}.123.4]"),
+            format!("[{prefix_digits}..5]"),
+            format!("[{prefix_digits},  2]"),
+            format!("[{prefix_digits}.]"),
+        ] {
+            let mut buf = bad.into_bytes();
+            buf.extend_from_slice(suffix.as_bytes());
+            assert_eq!(
+                pose_numbers::scan_plain_number_array_simd(&buf, 0),
+                None,
+                "64B boundary rejection failed for lead_len={lead_len}"
+            );
+        }
+        // Valid 64-byte boundary crossing: `[111...1, 0.5, 0]`.
+        let good = format!("[{prefix_digits}, 0.5, 0]");
+        let mut buf = good.as_bytes().to_vec();
+        buf.extend_from_slice(suffix.as_bytes());
+        let got_good = pose_numbers::scan_plain_number_array_simd(&buf, 0);
+        #[cfg(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        ))]
+        assert_eq!(
+            got_good,
+            Some((good.len(), 3)),
+            "64B boundary valid failed for lead_len={lead_len}"
+        );
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )))]
+        assert_eq!(got_good, None);
+    }
+    // Exact 255-byte token accepted, 256-byte token deferred to scalar,
+    // including when the 256th byte lands inside the closing 16-byte chunk.
+    for (prefix, max_digits) in [("[", 255usize), ("[1,", 255), ("[1, ", 254)] {
+        let ok_str = format!("{prefix}{}]", "9".repeat(max_digits));
+        let mut ok_buf = ok_str.as_bytes().to_vec();
+        ok_buf.extend_from_slice(suffix.as_bytes());
+        let got_ok = pose_numbers::scan_plain_number_array_simd(&ok_buf, 0);
+        let expected_cnt = if prefix == "[" { 1 } else { 2 };
+        #[cfg(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        ))]
+        assert_eq!(got_ok, Some((ok_str.len(), expected_cnt)), "prefix={prefix}");
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )))]
+        assert_eq!(got_ok, None);
+
+        let over_str = format!("{prefix}{}]", "9".repeat(max_digits + 1));
+        let mut over_buf = over_str.as_bytes().to_vec();
+        over_buf.extend_from_slice(suffix.as_bytes());
+        assert_eq!(
+            pose_numbers::scan_plain_number_array_simd(&over_buf, 0),
+            None,
+            "must defer >255B span for prefix={prefix}"
+        );
+    }
+
+    // Verify `decode_verified_plain` matches `serde_json` bit-for-bit, including
+    // 16+ fractional digits (exercises the `n2 == 8` guard in debug builds) and
+    // pose-shaped tokens that exercise Eisel-Lemire's `(hi & 0x1ff) == 0x1ff`
+    // second-multiply refinement step.
+    let expected: Vec<f64> = serde_json::from_str(&pose_arr).unwrap();
+    let mut actual = vec![0.0; 34];
+    assert!(pose_numbers::decode_verified_plain(
+        pose_arr.as_bytes(),
+        &mut actual,
+        17
+    ));
+    for j in 0..17 {
+        assert_eq!(actual[j * 2].to_bits(), expected[j * 3].to_bits());
+        assert_eq!(actual[j * 2 + 1].to_bits(), expected[j * 3 + 1].to_bits());
+    }
+    let hard_verified = "[0,1.25,0.5,1234.5678901234567890,0.0006349004106596112,0.9999999999999999,2441.52950567117,2746.661093606441,0.5,1694.01680073,2362.47307328590,0.5,3917.3805485675,2949.68637927236,0.5]";
+    let exp_c: Vec<f64> = serde_json::from_str(hard_verified).unwrap();
+    let mut act_c = [0.0; 10];
+    assert!(pose_numbers::decode_verified_plain(
+        hard_verified.as_bytes(),
+        &mut act_c,
+        5
+    ));
+    for j in 0..5 {
+        assert_eq!(act_c[j * 2].to_bits(), exp_c[j * 3].to_bits(), "hard x {j}");
+        assert_eq!(act_c[j * 2 + 1].to_bits(), exp_c[j * 3 + 1].to_bits(), "hard y {j}");
+    }
+
+    // Seeded pose-shaped decimal corpus (`[1-9]\d{0,3}\.\d{8,15}` and `0\.\d{16,19}`)
+    // covering both `scan_clinger_at` and `decode_verified_plain` against `serde_json`.
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_u64 = || {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng
+    };
+    let mut xy = [0.0; 2];
+    for i in 0..50_000usize {
+        let a = next_u64();
+        let b = next_u64();
+        let tok_x = if i % 4 == 0 {
+            let flen = 16 + (a as usize % 4);
+            let frac = b % 10u64.pow(flen.min(18) as u32);
+            format!("0.{frac:0flen$}")
+        } else {
+            let ip = 1 + (a % 9999);
+            let flen = 8 + ((a >> 16) as usize % 8);
+            let frac = b % 10u64.pow(flen as u32);
+            format!("{ip}.{frac:0flen$}")
+        };
+        let ip2 = 1 + ((a >> 32) % 9999);
+        let flen2 = 8 + ((a >> 48) as usize % 8);
+        let frac2 = (b ^ a) % 10u64.pow(flen2 as u32);
+        let tok_y = format!("{ip2}.{frac2:0flen2$}");
+        let raw = format!("[{tok_x}, {tok_y}, 0.6566145420074463]");
+        let exp: Vec<f64> = serde_json::from_str(&raw).unwrap();
+        assert!(pose_numbers::decode_verified_plain(raw.as_bytes(), &mut xy, 1));
+        assert_eq!(xy[0].to_bits(), exp[0].to_bits(), "pose corpus x {tok_x}");
+        assert_eq!(xy[1].to_bits(), exp[1].to_bits(), "pose corpus y {tok_y}");
+    }
+}

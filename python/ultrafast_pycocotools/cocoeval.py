@@ -499,18 +499,23 @@ class COCOeval:
         self.params = p
 
         array_results = self.cocoDt._compact is not None and self.cocoDt._compact.from_array
+        lvis_gt_ignore = None
         # `_collect` is the only hook this branch bypasses, so subclasses that
         # keep it (e.g. ones that only override `summarize`) take it too.
-        if (type(self)._collect is COCOeval._collect and not self.lvis_style
+        if (type(self)._collect is COCOeval._collect
                 and type(self.cocoGt) is COCO and type(self.cocoDt) is COCO
                 and (self.cocoGt._compact is not None or self.cocoDt._compact is not None)
                 # Array results hold boxes only; other types read them as dictionaries.
                 and not (array_results and p.iouType not in ("bbox", "segm"))):
-            categories = p.catIds if p.useCats else []
-            gts = (self.cocoGt._compact if self.cocoGt._compact is not None else
-                   self.cocoGt._eval_annotations(p.imgIds, categories))
-            dts = (self.cocoDt._compact if self.cocoDt._compact is not None else
-                   self.cocoDt._eval_annotations(p.imgIds, categories))
+            if self.lvis_style:
+                from ._lvis import collect_compact
+                gts, dts, lvis_gt_ignore = collect_compact(self)
+            else:
+                categories = p.catIds if p.useCats else []
+                gts = (self.cocoGt._compact if self.cocoGt._compact is not None else
+                       self.cocoGt._eval_annotations(p.imgIds, categories))
+                dts = (self.cocoDt._compact if self.cocoDt._compact is not None else
+                       self.cocoDt._eval_annotations(p.imgIds, categories))
             img_sizes = self._image_sizes()
         else:
             gts, dts, img_sizes = self._collect()
@@ -536,9 +541,13 @@ class COCOeval:
         )
         if self.lvis_style:
             coco_protocol = self.lvis_protocol == "coco"
+            if lvis_gt_ignore is None:
+                lvis_gt_ignore = [
+                    bool(gt.get("iscrowd" if coco_protocol else "ignore", 0)) for gt in gts
+                ]
             self._engine.configure_lvis(
-                [bool(gt.get("iscrowd" if coco_protocol else "ignore", 0)) for gt in gts],
-                self._lvis_not_exhaustive, coco_protocol)
+                lvis_gt_ignore, self._lvis_not_exhaustive, coco_protocol
+            )
         # Native extraction owns the scalar/geometry data; release temporary
         # annotation-reference lists before allocating complete output tensors.
         del gts, dts
