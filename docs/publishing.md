@@ -58,7 +58,7 @@ the tested wheels from the run's `distribution-*` artifacts and install with:
 
 ```bash
 python -m pip install --only-binary=ultrafast-pycocotools \
-  --find-links=dist ultrafast-pycocotools==0.1.19
+  --find-links=dist ultrafast-pycocotools==0.1.20
 ```
 
 Installing a compatible wheel requires no Rust compiler. Installing the source
@@ -75,12 +75,12 @@ After the build and Library CI pass, and the PyPI publisher is configured:
 3. Create and push `v<version>` at the tested commit on main.
 4. Explicitly run the release workflow on that tag with `publish=true`.
 
-For example, for version 0.1.19:
+For example, for version 0.1.20:
 
 ```bash
-git tag v0.1.19
-git push origin v0.1.19
-gh workflow run release.yml --ref v0.1.19 -f publish=true
+git tag v0.1.20
+git push origin v0.1.20
+gh workflow run release.yml --ref v0.1.20 -f publish=true
 ```
 
 The upload job publishes the exact artifacts that passed the build/test jobs in
@@ -89,7 +89,7 @@ not allow overwriting a released distribution: fixes require a new version.
 After publication, verify installation from PyPI in a fresh environment:
 
 ```bash
-python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.19
+python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.20
 python -c "import importlib.metadata as m; import ultrafast_pycocotools._ufcoco; print(m.version('ultrafast-pycocotools'))"
 ```
 
@@ -111,8 +111,8 @@ Create it right after the upload succeeds, on the same tag:
 3. Create it, attaching both files:
 
    ```bash
-   gh release create v0.1.19 --verify-tag --latest \
-     -t "v0.1.19: <one-line summary>" --notes-file notes.md \
+   gh release create v0.1.20 --verify-tag --latest \
+     -t "v0.1.20: <one-line summary>" --notes-file notes.md \
      SHA256SUMS pypi-verification.json
    ```
 
@@ -212,5 +212,18 @@ encoding while keeping complete `precision`, `recall` and `scores` arrays
 bit-identical to pycocotools 2.0.11. See
 [#42](https://github.com/developer0hye/ultrafast-pycocotools/pull/42) and the
 [paired comparison with 0.1.18](benchmarks/v0119-optimizations.md). Those
+timings were measured from paired source builds before the version bump, not
+from the PyPI wheels.
+
+Version 0.1.20 accelerates keypoint JSON scanning/decoding/OKS (64B/16B NEON &
+SSE2 decimal array validation, rounded-up Eisel-Lemire decimal conversion,
+parallel GT decoding and linear-time bucketed `maxDets` capping), boundary IoU
+(separable bit-packed 2D box erosion and lazy floor-gated boundary extraction),
+interval-pair RLE IoU with exact early abort, score-ordered flat matching and
+accumulation, parallel category grouping, and native compact LVIS filtering
+while keeping complete `precision`, `recall` and `scores` arrays bit-identical
+to pycocotools 2.0.11. See
+[#44](https://github.com/developer0hye/ultrafast-pycocotools/pull/44) and the
+[paired comparison with 0.1.19](benchmarks/v0120-optimizations.md). Those
 timings were measured from paired source builds before the version bump, not
 from the PyPI wheels.

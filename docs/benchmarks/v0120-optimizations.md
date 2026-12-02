@@ -1,18 +1,18 @@
 # Boundary, keypoint, RLE, score-ordered matching and compact LVIS optimizations (0.1.20 vs 0.1.19)
 
-Paired release-wheel comparisons between `v0.1.19` (`a480089`) and the candidate
-branch `perf/v0120-optimizations` (before the version bump) on real COCO val2017
-and LVIS inputs:
+Paired source-build comparisons between `v0.1.19` (`a480089`) and the merged
+PR #44 optimization commit (`f833fb4` / merge `4d02084`, before the version
+bump):
 
-- **Host:** Apple M2 (`arm64`, Darwin 27.2.0), CPython 3.12.13, NumPy 2.5.5,
-  rustc 1.98.0.
-- **Build method:** identical non-editable release wheels built with
-  `maturin build --release --locked` and installed into isolated virtual
-  environments.
-- **Method:** interleaved A/B fresh processes (3 rounds per build, alternating
-  order) with `OMP_NUM_THREADS = RAYON_NUM_THREADS`, `OPENBLAS_NUM_THREADS = 1`,
-  `MKL_NUM_THREADS = 1`, `VECLIB_MAXIMUM_THREADS = 1`, after warming the OS page
-  cache. Medians are reported for wall time, process CPU time and peak RSS.
+1. **Real COCO val2017, boundary and LVIS paired CI runs** (GitHub Actions run
+   [`46920615319`](https://github.com/developer0hye/ultrafast-pycocotools/actions/runs/46920615319),
+   `ubuntu-latest` x86-64 Python 3.12.16 and `macos-latest` arm64 Python 3.12.10,
+   rustc 1.100.0, `pip install --no-deps --no-build-isolation`, medians of 6
+   fresh processes per build).
+2. **Local Apple M2 release-wheel measurements** (`arm64`, Darwin 27.2.0,
+   CPython 3.12.13, NumPy 2.5.5, rustc 1.98.0, identical non-editable release
+   wheels built with `maturin build --release --locked`, medians of 3
+   interleaved fresh processes per build, including full 5,000-image `boundary`).
 
 ## Summary of changes
 
@@ -68,7 +68,55 @@ and LVIS inputs:
     `_lvis.collect_compact` so file-backed LVIS evaluations avoid re-parsing JSON
     or materializing Python annotation dictionaries.
 
-## Paired Apple M2 results (`a480089` vs candidate, release wheels)
+## Real COCO val2017, boundary and LVIS paired CI (`f833fb4` vs `a480089`)
+
+All 32 configurations (16 on `ubuntu-latest` x86-64 and 16 on `macos-latest`
+arm64) improved in wall and CPU time and produced identical `precision`,
+`recall` and `scores` digests (`digests equal: True`).
+
+### `ubuntu-latest` (x86-64, median host CPU 14.4%)
+
+| Task | Threads | Wall s, 0.1.19 → 0.1.20 | Change | CPU s, 0.1.19 → 0.1.20 | Peak RSS MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `bbox` | 2 | 0.249 → 0.229 | -8.1% | 0.376 → 0.354 | 272.5 → 274.5 (+0.7%) |
+| `bbox` | 1 | 0.344 → 0.319 | -7.1% | 0.344 → 0.319 | 268.7 → 270.4 (+0.6%) |
+| `segm` | 2 | 0.848 → 0.719 | -15.1% | 1.432 → 1.195 | 575.8 → 580.0 (+0.7%) |
+| `segm` | 1 | 1.389 → 1.149 | -17.2% | 1.389 → 1.149 | 568.8 → 570.3 (+0.3%) |
+| `keypoints` | 2 | 0.282 → 0.165 | -41.3% (1.71×) | 0.430 → 0.217 | 262.5 → 255.3 (-2.7%) |
+| `keypoints` | 1 | 0.411 → 0.202 | -50.7% (2.03×) | 0.411 → 0.202 | 262.2 → 255.9 (-2.4%) |
+| `boundary` | 2 | 0.050 → 0.021 | -57.6% (2.36×) | 0.083 → 0.027 | 69.8 → 68.7 (-1.6%) |
+| `boundary` | 1 | 0.070 → 0.024 | -65.6% (2.91×) | 0.070 → 0.024 | 69.4 → 68.1 (-1.9%) |
+| `lvis-official-bbox` | 2 | 0.050 → 0.032 | -36.3% | 0.056 → 0.036 | 78.4 → 73.3 (-6.5%) |
+| `lvis-official-bbox` | 1 | 0.052 → 0.033 | -36.1% | 0.052 → 0.033 | 78.2 → 72.9 (-6.8%) |
+| `lvis-official-segm` | 2 | 0.059 → 0.035 | -40.7% | 0.070 → 0.042 | 86.4 → 76.0 (-12.0%) |
+| `lvis-official-segm` | 1 | 0.066 → 0.039 | -40.5% | 0.067 → 0.040 | 86.4 → 75.6 (-12.5%) |
+| `lvis-coco-bbox` | 2 | 0.063 → 0.046 | -27.3% | 0.070 → 0.052 | 102.9 → 98.2 (-4.6%) |
+| `lvis-coco-bbox` | 1 | 0.067 → 0.049 | -28.1% | 0.068 → 0.049 | 102.7 → 98.0 (-4.6%) |
+| `lvis-coco-segm` | 2 | 0.073 → 0.048 | -34.3% | 0.085 → 0.057 | 111.5 → 100.2 (-10.1%) |
+| `lvis-coco-segm` | 1 | 0.080 → 0.053 | -33.4% | 0.081 → 0.054 | 111.3 → 100.0 (-10.2%) |
+
+### `macos-latest` (Apple Silicon arm64, median host CPU 59.0%)
+
+| Task | Threads | Wall s, 0.1.19 → 0.1.20 | Change | CPU s, 0.1.19 → 0.1.20 | Peak RSS MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `bbox` | 2 | 0.249 → 0.212 | -14.7% | 0.338 → 0.306 | 281.1 → 282.4 (+0.5%) |
+| `bbox` | 1 | 0.356 → 0.292 | -17.9% | 0.344 → 0.290 | 266.3 → 268.1 (+0.7%) |
+| `segm` | 2 | 0.730 → 0.618 | -15.4% | 1.299 → 0.981 | 595.3 → 595.2 (-0.0%) |
+| `segm` | 1 | 1.365 → 0.979 | -28.3% | 1.333 → 0.960 | 575.2 → 577.4 (+0.4%) |
+| `keypoints` | 2 | 0.243 → 0.108 | -55.6% (2.25×) | 0.401 → 0.163 | 259.9 → 250.2 (-3.7%) |
+| `keypoints` | 1 | 0.422 → 0.170 | -59.8% (2.49×) | 0.420 → 0.162 | 257.5 → 249.2 (-3.2%) |
+| `boundary` | 2 | 0.056 → 0.015 | -72.7% (3.67×) | 0.096 → 0.018 | 61.3 → 58.9 (-3.9%) |
+| `boundary` | 1 | 0.117 → 0.033 | -71.8% (3.55×) | 0.101 → 0.020 | 61.3 → 58.5 (-4.6%) |
+| `lvis-official-bbox` | 2 | 0.042 → 0.026 | -39.0% | 0.047 → 0.030 | 69.9 → 64.4 (-7.9%) |
+| `lvis-official-bbox` | 1 | 0.049 → 0.030 | -38.7% | 0.049 → 0.030 | 68.7 → 62.9 (-8.4%) |
+| `lvis-official-segm` | 2 | 0.052 → 0.027 | -47.8% | 0.056 → 0.032 | 79.6 → 65.7 (-17.5%) |
+| `lvis-official-segm` | 1 | 0.075 → 0.032 | -57.6% | 0.057 → 0.032 | 80.1 → 65.6 (-18.1%) |
+| `lvis-coco-bbox` | 2 | 0.051 → 0.032 | -36.6% | 0.059 → 0.039 | 95.6 → 90.5 (-5.3%) |
+| `lvis-coco-bbox` | 1 | 0.059 → 0.039 | -34.0% | 0.058 → 0.038 | 96.1 → 89.4 (-7.0%) |
+| `lvis-coco-segm` | 2 | 0.052 → 0.034 | -34.0% | 0.062 → 0.041 | 104.8 → 90.9 (-13.3%) |
+| `lvis-coco-segm` | 1 | 0.086 → 0.046 | -46.5% | 0.068 → 0.039 | 106.0 → 91.2 (-14.0%) |
+
+## Paired Apple M2 results (`a480089` vs `f833fb4`, release wheels)
 
 All 16 configurations produced **100% bit-identical** `precision`, `recall` and
 `scores` arrays against `v0.1.19`, and all 7 CI-tracked COCO/LVIS tasks matched
