@@ -58,7 +58,7 @@ the tested wheels from the run's `distribution-*` artifacts and install with:
 
 ```bash
 python -m pip install --only-binary=ultrafast-pycocotools \
-  --find-links=dist ultrafast-pycocotools==0.1.18
+  --find-links=dist ultrafast-pycocotools==0.1.19
 ```
 
 Installing a compatible wheel requires no Rust compiler. Installing the source
@@ -75,12 +75,12 @@ After the build and Library CI pass, and the PyPI publisher is configured:
 3. Create and push `v<version>` at the tested commit on main.
 4. Explicitly run the release workflow on that tag with `publish=true`.
 
-For example, for version 0.1.18:
+For example, for version 0.1.19:
 
 ```bash
-git tag v0.1.18
-git push origin v0.1.18
-gh workflow run release.yml --ref v0.1.18 -f publish=true
+git tag v0.1.19
+git push origin v0.1.19
+gh workflow run release.yml --ref v0.1.19 -f publish=true
 ```
 
 The upload job publishes the exact artifacts that passed the build/test jobs in
@@ -89,7 +89,7 @@ not allow overwriting a released distribution: fixes require a new version.
 After publication, verify installation from PyPI in a fresh environment:
 
 ```bash
-python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.18
+python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.19
 python -c "import importlib.metadata as m; import ultrafast_pycocotools._ufcoco; print(m.version('ultrafast-pycocotools'))"
 ```
 
@@ -111,8 +111,8 @@ Create it right after the upload succeeds, on the same tag:
 3. Create it, attaching both files:
 
    ```bash
-   gh release create v0.1.18 --verify-tag --latest \
-     -t "v0.1.18: <one-line summary>" --notes-file notes.md \
+   gh release create v0.1.19 --verify-tag --latest \
+     -t "v0.1.19: <one-line summary>" --notes-file notes.md \
      SHA256SUMS pypi-verification.json
    ```
 
@@ -205,3 +205,12 @@ Version 0.1.18 delays expansion of empty LVIS category slices until callers read
 the full evaluation curves. Common compressed COCO result masks are read directly
 from the validated JSON snapshot. The [paired comparison with 0.1.17](benchmarks/sparse-lvis-mask-input.md)
 covers summary and full-curve time, CPU and peak RSS on Intel and Apple Silicon.
+
+Version 0.1.19 speeds up compact file loading, evaluation matching and
+accumulation, boundary mask extraction, best-F1 threshold sweeps and NumPy mask
+encoding while keeping complete `precision`, `recall` and `scores` arrays
+bit-identical to pycocotools 2.0.11. See
+[#42](https://github.com/developer0hye/ultrafast-pycocotools/pull/42) and the
+[paired comparison with 0.1.18](benchmarks/v0119-optimizations.md). Those
+timings were measured from paired source builds before the version bump, not
+from the PyPI wheels.
