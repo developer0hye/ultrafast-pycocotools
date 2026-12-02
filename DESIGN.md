@@ -163,24 +163,25 @@ for k in categories (parallel with Rayon):
     work = prepare_category(k)            # Per-image IoU matrices for this category
     for a in areaRanges:
         matches = work.map(evaluate_img)  # Matches for this (k, a)
-        for m in maxDets:
-            accumulate_slice(...)        # Accumulate immediately, then discard
+        accumulate_area(...)              # All maxDets in one pass over score order
 ```
 
 Each worker retains one category's working data. IoU matrices are reused across
 area ranges, preserving the reference amount of IoU computation.
 
-After matching, an image keeps one outcome byte per (detection, threshold):
-ignored, true positive or false positive. The matcher initializes each row from
-the unmatched detection and overwrites a byte when it finds a match. It stores
-match indices only when `evalImgs` or `per_instance` need them. Accumulation gathers the
-outcomes in score order once per area range. Between true positives `tp` is
-fixed and `fp + tp + EPS` never decreases, so precision never rises there and
-every suffix maximum of the precision curve (the reference envelope) is
-attained at a true positive; each curve is therefore built from the true
-positives' positions and false-positive counts alone, with the same division
-per value. Recall samples compare `tp` with the fewest true positives that
-satisfy each threshold, found once with the same division.
+After matching, an image stores one compact `u32` tag per detection
+(`DET_ALL_IGNORED`, `DET_ALL_FP`, `DET_ALL_TP`, or an offset into a flat
+`mixed_outcomes` slice of `t_n` bytes for detections whose verdicts vary across
+IoU thresholds). It stores match indices only when `evalImgs` or `per_instance`
+need them. `accumulate_area` walks the sorted detection order once per area
+range for all `maxDets` limits together, tracking uniform false positives
+(`fp_all`) separately from mixed-verdict false positives (`fp_extra`). Between
+true positives `tp` is fixed and `fp + tp + EPS` never decreases, so precision
+never rises there and every suffix maximum of the precision curve (the
+reference envelope) is attained at a true positive; each curve is therefore
+built from the true positives' positions and false-positive counts alone, with
+the same division per value. Recall samples compare `tp` with the fewest true
+positives that satisfy each threshold, found once with the same division.
 
 The tradeoff is that `evalImgs` is not materialized by default. With
 `store_eval_imgs=True`, `materialise_eval_imgs()` reconstructs reference-style
@@ -190,9 +191,10 @@ dictionaries and restores `None` for absent images, preserving positional indice
 
 Rayon distributes categories across workers. Each task writes only its own
 output slots, so changing the thread count does not change the result. Tests
-verify this property. `accumulate_slice` writes category-local buffers. Each completed category is
-copied into the final tensors under a short lock, then its local arrays are
-released. This avoids retaining a second full set of result tensors.
+verify this property. `accumulate_area` writes category-local buffers. Each
+completed category is copied into the final tensors under a short lock, then
+its local arrays are released. This avoids retaining a second full set of
+result tensors.
 
 Reading Python annotations requires the GIL and is single-threaded. Geometry is
 collected in chunks of 4,096 annotations; rasterization runs with the GIL

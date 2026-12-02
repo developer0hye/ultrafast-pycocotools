@@ -630,3 +630,285 @@ def test_ids_beyond_32_bits_keep_compact_semantics(tmp_path, large, size):
     actual.run()
     assert_bit_identical(reference, actual, f'wide {large} ids')
     assert dt.anns == gt.loadRes(copy.deepcopy(dets)).anns
+
+
+def _make_escaped_rle():
+    """Return a real compressed RLE whose ASCII counts string contains a backslash."""
+    import numpy as np
+    from pycocotools import mask as ref_mask
+
+    rng = np.random.default_rng(11)
+    h, w = 96, 128
+    for _ in range(100):
+        m = np.zeros((h, w), dtype=np.uint8, order='F')
+        m[10:60, 15:90] = 1
+        m[rng.integers(0, h, 40), rng.integers(0, w, 40)] = 1
+        rle = ref_mask.encode(m)
+        counts = rle['counts'].decode('ascii')
+        if '\\' in counts:
+            return {'size': [h, w], 'counts': counts}
+    raise AssertionError('failed to construct an RLE containing a backslash')
+
+
+def test_fast_compact_loader_differential_and_edge_cases(tmp_path):
+    # Differential check: canonical records (fast parser) vs records with an
+    # extra unknown key (serde fallback) vs pycocotools reference, exercising
+    # real JSON exponents, 17-digit decimals, -0/-0.0, 2^53 / 2^53+1, i64
+    # bounds, iscrowd bool/int, whitespace variants, \\ in GT & DT counts,
+    # non-monotonic GT IDs, and keypoints.
+    import numpy as np
+
+    rle_esc = _make_escaped_rle()
+    assert '\\' in rle_esc['counts']
+    esc_counts_json = json.dumps(rle_esc['counts'])
+    assert '\\\\' in esc_counts_json
+
+    h, w = rle_esc['size']
+    i64_max = (1 << 63) - 1
+    i64_min = -(1 << 63)
+
+    gt_records = [
+        # Non-monotonic GT IDs (20 before 5, plus i64_min/i64_max), escaped RLE in GT.
+        f'{{"id": {i64_max}, "image_id": 1, "category_id": 1, "bbox": [10.0, 15.0, 75.0, 50.0],'
+        f' "area": 3750.0, "iscrowd": 0, "segmentation": {{"size": [{h}, {w}], "counts": {esc_counts_json}}}}}',
+        '{\n\t"id": 5,\r\n "image_id": 2, "category_id": 1, "bbox": [1e0, 2.5e0, 1e1, 1e1],'
+        ' "area": 0.9876543210987654, "iscrowd": false,'
+        ' "segmentation": [[1, 2.5, 11, 2.5, 11, 12.5, 1, 12.5]]}',
+        f'{{"id": {i64_min}, "image_id": 1, "category_id": 1, "bbox": [0, -0, 9007199254740992, 10],'
+        ' "area": 100.0, "iscrowd": true,'
+        ' "segmentation": [[0, 0, 10, 0, 10, 10, 0, 10]]}',
+    ]
+    dt_records = [
+        f'{{"image_id": 1, "file_name": "000000000001.jpg", "category_id": 1, "bbox": [10.0, 15.0, 75.0, 50.0],'
+        f' "score": 0.9876543210987654, "segmentation": {{"size": [{h}, {w}], "counts": {esc_counts_json}}}}}',
+        '{"image_id": 2, "category_id": 1, "bbox": [1.0, 2.5, 1e1, 10.0],'
+        ' "score": 9.5e-1, "segmentation": [[1, 2.5, 11, 2.5, 11, 12.5, 1, 12.5]]}',
+        '{"image_id": 1, "category_id": 1, "bbox": [0, 0, 10, 10],'
+        ' "score": -0.0, "segmentation": [[0, 0, 10, 0, 10, 10, 0, 10]]}',
+    ]
+
+    def write_pair(tag, extra):
+        def add_extra(rec):
+            if not extra:
+                return rec
+            assert rec.endswith('}')
+            # Nested unknown object forces serde_json fallback for every record.
+            return rec[:-1] + ', "unknown_nested": {"a": 1}}'
+
+        gt_text = (
+            '{\n'
+            '  "categories": [{"id": 1, "name": "a"}],\n'
+            f'  "images": [{{"id": 1, "width": {w}, "height": {h}}}, {{"id": 2, "width": {w}, "height": {h}}}],\n'
+            '  "annotations": [' + ', '.join(add_extra(r) for r in gt_records) + '],\n'
+            '  "info": {"description": "order check"}\n'
+            '}'
+        )
+        dt_text = '[' + ', '.join(add_extra(r) for r in dt_records) + ']'
+        gp = tmp_path / f'gt_{tag}.json'
+        dp = tmp_path / f'dt_{tag}.json'
+        gp.write_text(gt_text)
+        dp.write_text(dt_text)
+        return gp, dp
+
+    gp_fast, dp_fast = write_pair('fast', False)
+    gp_serde, dp_serde = write_pair('serde', True)
+    # Confirm raw scientific notation actually hit the files.
+    assert '1e0' in gp_fast.read_text() and '9.5e-1' in dp_fast.read_text()
+
+    for iou_type in ('bbox', 'segm'):
+        ref = run_reference(gp_fast, dp_fast, iou_type)
+        gt_f = ufc.COCO(gp_fast, verbose=False)
+        gt_s = ufc.COCO(gp_serde, verbose=False)
+        assert gt_f._compact is not None and gt_s._compact is not None
+        assert list(gt_f.dataset) == ['categories', 'images', 'annotations', 'info']
+        dt_f = gt_f.loadRes(dp_fast)
+        dt_s = gt_s.loadRes(dp_serde)
+        assert dt_f._compact is not None and dt_s._compact is not None
+        np.testing.assert_array_equal(dt_f._compact.array_rows(), dt_s._compact.array_rows())
+        ev_f = ufc.COCOeval(gt_f, dt_f, iou_type, print_function=lambda *_: None)
+        ev_s = ufc.COCOeval(gt_s, dt_s, iou_type, print_function=lambda *_: None)
+        ev_f.run()
+        ev_s.run()
+        assert_bit_identical(ref, ev_f, f'fast vs ref {iou_type}')
+        assert_bit_identical(ev_s, ev_f, f'fast vs serde {iou_type}')
+
+    # Keypoints differential test (canonical fast vs unknown-key serde).
+    kp_gt_rec = (
+        '{"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 40, 40],'
+        ' "area": 1600.0, "iscrowd": 0, "num_keypoints": 2,'
+        ' "keypoints": [15.5, 20.25, 2, 30.0, 35.0, 2]}'
+    )
+    kp_dt_rec = (
+        '{"image_id": 1, "category_id": 1, "bbox": [10, 10, 40, 40],'
+        ' "score": 0.9, "keypoints": [15.5, 20.25, 1, 30.5, 35.0, 1]}'
+    )
+    for tag, extra in [('kp_fast', False), ('kp_serde', True)]:
+        suffix = ', "extra_nested": {"x": 0}}' if extra else '}'
+        (tmp_path / f'{tag}_gt.json').write_text(
+            '{"images": [{"id": 1, "width": 64, "height": 64}],'
+            ' "categories": [{"id": 1, "name": "person"}],'
+            f' "annotations": [{kp_gt_rec[:-1]}{suffix}]}}'
+        )
+        (tmp_path / f'{tag}_dt.json').write_text(f'[{kp_dt_rec[:-1]}{suffix}]')
+    gt_kf = ufc.COCO(tmp_path / 'kp_fast_gt.json', verbose=False)
+    gt_ks = ufc.COCO(tmp_path / 'kp_serde_gt.json', verbose=False)
+    ev_kf = ufc.COCOeval(gt_kf, gt_kf.loadRes(tmp_path / 'kp_fast_dt.json'), 'keypoints', print_function=lambda *_: None)
+    ev_ks = ufc.COCOeval(gt_ks, gt_ks.loadRes(tmp_path / 'kp_serde_dt.json'), 'keypoints', print_function=lambda *_: None)
+    ev_kf.params.kpt_oks_sigmas = np.array([0.05, 0.05])
+    ev_ks.params.kpt_oks_sigmas = np.array([0.05, 0.05])
+    ev_kf.run(); ev_ks.run()
+    assert_bit_identical(ev_ks, ev_kf, 'keypoints fast vs serde')
+
+    # bbox integer > 2^53 must reject compact loading identically to serde fallback.
+    big_bb = tmp_path / 'big_bbox.json'
+    big_bb.write_text('[{"image_id": 1, "category_id": 1, "bbox": [0, 0, 9007199254740993, 1], "score": 0.5}]')
+    gt_small = ufc.COCO(gp_fast, verbose=False)
+    dt_big = gt_small.loadRes(big_bb)
+    assert dt_big._compact is None
+
+
+def test_fast_compact_loader_parallel_gt_and_dt_and_damaged_gt(tmp_path):
+    # Exercise >= 4 MiB canonical (no unknown keys) GT and DT files across
+    # RAYON_NUM_THREADS=1,2,5, non-monotonic GT IDs across chunks, duplicate GT
+    # IDs split across chunks, and damaged GT files.
+    import os
+    import subprocess
+    import sys
+
+    n_rows = 48_000
+    images = [{'id': i + 1, 'width': 100, 'height': 100} for i in range(50)]
+    categories = [{'id': 1, 'name': 'a'}, {'id': 2, 'name': 'b'}]
+
+    def build_gt(ids, extra=False):
+        anns = []
+        for idx, ann_id in enumerate(ids):
+            rec = {
+                'id': ann_id,
+                'image_id': (idx % 50) + 1,
+                'category_id': (idx % 2) + 1,
+                'bbox': [float(idx % 40), float((idx // 40) % 40), 12.5, 14.25],
+                'area': 178.125,
+                'iscrowd': 0,
+            }
+            if extra:
+                rec['extra'] = 1
+            anns.append(rec)
+        return {'images': images, 'categories': categories, 'annotations': anns}
+
+    dets = [
+        {
+            'image_id': (i % 50) + 1,
+            'category_id': (i % 2) + 1,
+            'bbox': [float(i % 40) + 0.5, float((i // 40) % 40), 12.5, 14.25],
+            'score': round((n_rows - i) / n_rows, 6),
+        }
+        for i in range(n_rows)
+    ]
+    # Reversed IDs force gt_chunks_have_unique_ids slow branch while remaining unique.
+    gt_nonmono = tmp_path / 'gt_nonmono.json'
+    gt_nonmono.write_text(json.dumps(build_gt(range(n_rows, 0, -1))))
+    assert gt_nonmono.stat().st_size >= (1 << 22)
+
+    dt_fast = tmp_path / 'dt_fast.json'
+    dt_fast.write_text(json.dumps(dets))
+    assert dt_fast.stat().st_size >= (1 << 22)
+
+    dt_serde = tmp_path / 'dt_serde.json'
+    dt_serde.write_text(json.dumps([dict(d, extra_nested={'x': 1}) for d in dets]))
+
+    # Duplicate GT ID placed at first and last row (different parallel chunks).
+    dup_ids = list(range(1, n_rows + 1))
+    dup_ids[-1] = 1
+    gt_dup = tmp_path / 'gt_dup.json'
+    gt_dup.write_text(json.dumps(build_gt(dup_ids)))
+    assert gt_dup.stat().st_size >= (1 << 22)
+
+    script = (
+        'import hashlib, json, sys\n'
+        'import numpy as np\n'
+        'import ultrafast_pycocotools as ufc\n'
+        'gp, dp, dp_s, gp_dup = sys.argv[1:5]\n'
+        'gt = ufc.COCO(gp, verbose=False)\n'
+        'assert gt._compact is not None\n'
+        'dt = gt.loadRes(dp)\n'
+        'dt_s = gt.loadRes(dp_s)\n'
+        'assert dt._compact is not None and dt_s._compact is not None\n'
+        'np.testing.assert_array_equal(dt._compact.array_rows(), dt_s._compact.array_rows())\n'
+        'ev = ufc.COCOeval(gt, dt, "bbox", print_function=lambda *_: None)\n'
+        'ev.run()\n'
+        'gt_d = ufc.COCO(gp_dup, verbose=False)\n'
+        'assert gt_d._compact is None\n'
+        f'assert gt_d.anns[1]["image_id"] == (({n_rows} - 1) % 50) + 1\n'
+        'dig = {k: hashlib.sha256(ev.eval[k].tobytes()).hexdigest() for k in ("precision", "recall", "scores")}\n'
+        'print(json.dumps(dig))\n'
+    )
+    digests = []
+    for threads in ('1', '2', '5'):
+        env = dict(os.environ, RAYON_NUM_THREADS=threads)
+        proc = subprocess.run(
+            [sys.executable, '-c', script, str(gt_nonmono), str(dt_fast), str(dt_serde), str(gt_dup)],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        digests.append(json.loads(proc.stdout.strip()))
+    assert digests[0] == digests[1] == digests[2]
+
+    # GT file > 4 MiB where "annotations" is small and precedes a large
+    # "images" array: parallel split targets land past `]` inside "images",
+    # exercising the sequential fast retry path without losing any annotations.
+    gt_before_big_images = tmp_path / 'gt_before_big_images.json'
+    small_anns = build_gt(list(range(1, 51)))['annotations']
+    big_images = [
+        {'id': i, 'width': 640, 'height': 480, 'file_name': f'img_{i:06d}_{"x" * 60}.jpg'}
+        for i in range(1, 45_001)
+    ]
+    gt_before_big_images.write_text(
+        json.dumps({
+            'annotations': small_anns,
+            'images': big_images,
+            'categories': [{'id': c, 'name': f'c{c}'} for c in range(1, 6)],
+        })
+    )
+    assert gt_before_big_images.stat().st_size >= (1 << 22)
+    for threads in ('1', '2'):
+        env = dict(os.environ, RAYON_NUM_THREADS=threads)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                '-c',
+                'import sys, ultrafast_pycocotools as ufc\n'
+                'g = ufc.COCO(sys.argv[1], verbose=False)\n'
+                'assert g._compact is not None\n'
+                'assert len(g.anns) == 50 and len(g.imgs) == 45000\n',
+                str(gt_before_big_images),
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0
+
+    # Damaged GT files must raise JSONDecodeError / ValueError just like json.load.
+    for name, content in [
+        ('missing_anns.json', '{"images": [], "categories": []}'),
+        ('non_array_anns.json', '{"images": [], "categories": [], "annotations": {}}'),
+        ('dup_anns.json', '{"images": [{"id": 1}], "categories": [{"id": 1}], "annotations": [], "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [0,0,1,1]}]}'),
+        ('trailing_comma.json', '{"images": [], "categories": [], "annotations": [],}'),
+        ('trailing_garbage.json', '{"images": [], "categories": [], "annotations": []} trailing'),
+    ]:
+        p = tmp_path / name
+        p.write_text(content)
+        if name in ('missing_anns.json', 'non_array_anns.json', 'dup_anns.json'):
+            # Valid JSON: fast_gt_dataset falls back cleanly without crashing.
+            if name == 'dup_anns.json':
+                g = ufc.COCO(p, verbose=False)
+                assert len(g.anns) == 1
+            elif name == 'missing_anns.json':
+                g = ufc.COCO(p, verbose=False)
+                assert len(g.anns) == 0
+        else:
+            with pytest.raises((ValueError, json.JSONDecodeError)):
+                ufc.COCO(p, verbose=False)

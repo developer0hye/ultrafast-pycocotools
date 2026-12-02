@@ -74,6 +74,9 @@ impl Grouping {
     /// within an image, which is the order pycocotools concatenates in.
     pub fn build(img_slot: &[u32], cat_slot: &[u32], n_groups: usize, use_cats: bool) -> Grouping {
         let n = img_slot.len();
+        if use_cats && n > 0 && n_groups > 0 && n_groups <= 4 * n + 1024 {
+            return Self::build_by_category(img_slot, cat_slot, n_groups);
+        }
         let mut order: Vec<u32> = Vec::with_capacity(n);
         for i in 0..n {
             if img_slot[i] != u32::MAX && cat_slot[i] != u32::MAX {
@@ -153,6 +156,87 @@ impl Grouping {
                     len: (i - start) as u32,
                 });
             }
+            group_runs[g] = (g_start, runs.len() as u32);
+        }
+
+        Grouping {
+            order,
+            runs,
+            group_runs,
+        }
+    }
+
+    /// Fast path for `use_cats == true`: bucket `(img_slot, idx)` directly by
+    /// category in one counting pass, skipping the image sort for categories
+    /// that already arrive in ascending image order (standard COCO layout).
+    fn build_by_category(img_slot: &[u32], cat_slot: &[u32], n_groups: usize) -> Grouping {
+        let n = img_slot.len();
+        let mut counts = vec![0u32; n_groups + 1];
+        let mut total = 0usize;
+        for i in 0..n {
+            let im = img_slot[i];
+            let cat = cat_slot[i];
+            if im != u32::MAX && cat != u32::MAX {
+                counts[cat as usize + 1] += 1;
+                total += 1;
+            }
+        }
+        if total == 0 {
+            return Grouping {
+                order: Vec::new(),
+                runs: Vec::new(),
+                group_runs: vec![(0, 0); n_groups],
+            };
+        }
+        let mut offsets = vec![0u32; n_groups + 1];
+        for g in 0..n_groups {
+            offsets[g + 1] = offsets[g] + counts[g + 1];
+        }
+        let mut write = offsets[..n_groups].to_vec();
+        let mut buckets: Vec<(u32, u32)> = vec![(0, 0); total];
+        for i in 0..n {
+            let im = img_slot[i];
+            let cat = cat_slot[i];
+            if im != u32::MAX && cat != u32::MAX {
+                let pos = write[cat as usize] as usize;
+                write[cat as usize] = (pos + 1) as u32;
+                buckets[pos] = (im, i as u32);
+            }
+        }
+
+        let mut order: Vec<u32> = Vec::with_capacity(total);
+        let mut runs: Vec<Run> = Vec::with_capacity(total.min(n_groups.saturating_mul(64)).max(16));
+        let mut group_runs = vec![(0u32, 0u32); n_groups];
+        for g in 0..n_groups {
+            let s = offsets[g] as usize;
+            let e = offsets[g + 1] as usize;
+            if s == e {
+                continue;
+            }
+            let slice = &mut buckets[s..e];
+            if !slice.windows(2).all(|w| w[0].0 <= w[1].0) {
+                slice.sort_by_key(|&(im, _)| im);
+            }
+            let g_start = runs.len() as u32;
+            let mut cur_im = slice[0].0;
+            let mut run_start = order.len() as u32;
+            for &(im, idx) in slice.iter() {
+                if im != cur_im {
+                    runs.push(Run {
+                        img_slot: cur_im,
+                        start: run_start,
+                        len: order.len() as u32 - run_start,
+                    });
+                    cur_im = im;
+                    run_start = order.len() as u32;
+                }
+                order.push(idx);
+            }
+            runs.push(Run {
+                img_slot: cur_im,
+                start: run_start,
+                len: order.len() as u32 - run_start,
+            });
             group_runs[g] = (g_start, runs.len() as u32);
         }
 
