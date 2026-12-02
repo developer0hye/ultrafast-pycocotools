@@ -14,7 +14,7 @@ results from different reports should not be combined into one comparison.
 
 ## 0.1.19 compared with 0.1.18
 
-- [Engine, compact loader, sweep and mask-encoding optimizations](v0119-optimizations.md) compares the 0.1.19 optimizations against 0.1.18 on Apple M2 across COCO-scale file evaluation, `batch_metrics.py` and `mask_encode.py`.
+- [Engine, compact loader, sweep and mask-encoding optimizations](v0119-optimizations.md) compares 0.1.19 against 0.1.18 across real COCO val2017, boundary and LVIS CI runs (`ubuntu-latest` and `macos-latest`) plus Apple M2 synthetic, `batch_metrics.py` and `mask_encode.py` measurements.
 
 ## 0.1.18 compared with 0.1.17
 
