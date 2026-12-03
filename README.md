@@ -78,18 +78,20 @@ This patches `sys.modules` for the whole Python process.
 
 ## Benchmarks
 
-In paired release-mode source builds for 0.1.19 and 0.1.18 on full COCO
+In paired release-mode source builds for 0.1.20 and 0.1.19 on full COCO
 val2017 (5,000 images, cached YOLO26n/YOLO26n-seg/YOLO26n-pose detections,
-median of six fresh processes per build in PR #42 CI), two-thread wall time
-fell by 28.5% on `bbox` (`0.504 → 0.360 s`), 24.9% on `segm`
-(`1.599 → 1.200 s`), 11.0% on `keypoints` (`0.482 → 0.430 s`) and 25.6% on
-`boundary` (`0.104 → 0.077 s`) on GitHub `ubuntu-latest` (x86-64), and by
-25.4% on `bbox`, 26.0% on `segm` and 8.9% on `keypoints` on `macos-latest`
-(Apple Silicon), with identical output digests on every task. Best-F1
-750,000-detection sweeps (`80 cat × 10 IoU`, 2 threads) sped up 2.43× macro
-/ 2.80× micro on `ubuntu-latest` and 2.19× macro / 3.61× micro on
-`macos-latest`.
-[Paired measurements, workloads and limitations](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/v0119-optimizations.md)
+median of six fresh processes per build in PR #44 CI), two-thread wall time
+fell by 8.1% on `bbox` (`0.249 → 0.229 s`), 15.1% on `segm`
+(`0.848 → 0.719 s`), 41.3% on `keypoints` (`0.282 → 0.165 s`, 50.7% at 1T),
+57.6% on `boundary` (`0.050 → 0.021 s`), and 27.3–40.7% across all LVIS
+configurations on GitHub `ubuntu-latest` (x86-64); and by 14.7% on `bbox`,
+15.4% on `segm` (28.3% at 1T), 55.6% on `keypoints` (`0.243 → 0.108 s`,
+59.8% at 1T), 72.7% on `boundary` (`0.056 → 0.015 s`), and 34.0–47.8% on
+LVIS on `macos-latest` (Apple Silicon), with identical output digests on every
+task. On full 5,000-image COCO val2017 `boundary` (Apple M2 release wheels),
+two-thread wall time dropped 13.2× (`10.18 → 0.77 s`) and peak RSS fell by
+994 MB (`1,597 → 603 MB`).
+[Paired measurements, workloads and limitations](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/v0120-optimizations.md)
 
 COCO val2017 (all 5,000 images) with cached YOLO26n, YOLO26n-seg and
 YOLO26n-pose detections: 733,070 boxes, 724,953 instance masks and 134,663
