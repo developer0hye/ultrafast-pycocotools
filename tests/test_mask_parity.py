@@ -271,3 +271,39 @@ def test_counts_string_accepted_like_reference():
     as_str = {"size": rle["size"], "counts": rle["counts"].decode("ascii")}
     np.testing.assert_array_equal(ref.decode(as_str), ours.decode(as_str))
     assert ref.area(as_str) == ours.area(as_str)
+
+
+@pytest.mark.parametrize("planes", [1, 2, 4, 8])
+@pytest.mark.parametrize("height,width", [(16, 16), (31, 33), (257, 263)])
+def test_interleaved_mask_tiles_and_tails(planes, height, width):
+    rng = np.random.default_rng(height * width + planes)
+    masks = rng.integers(0, 256, (height, width, planes), dtype=np.uint8)
+    masks.flags.writeable = False
+    expected = ref.encode(np.asfortranarray(masks))
+    assert ours.encode(masks) == expected
+    if planes == 1:
+        assert ours.encode(masks[:, :, 0]) == expected[0]
+
+
+def test_dense_runs_with_long_gaps_and_reused_scratch():
+    # Switch between dense, sparse and mixed planes. Force a long run after
+    # the initial density probe and test both sides of the signed delta limit.
+    data = np.empty((513, 5, 5), dtype=np.uint8, order="F")
+    for i, gap in enumerate([1, 15, 16, 224, 257]):
+        plane = data[:, :, i].ravel(order="F")
+        plane[:] = np.arange(plane.size) % 3
+        plane[67:67 + gap] = 7
+    assert ours.encode(data) == ref.encode(data)
+
+
+@pytest.mark.parametrize("width", [63, 64, 65, 127, 128, 129, 641])
+@pytest.mark.parametrize("changes", [0, 1, 31, 32, 33])
+def test_row_transitions_cross_column_boundaries(width, changes):
+    # The first and last pixels differ at some column boundaries. The last
+    # column alone may overflow the sparse buffer after several full blocks.
+    data = np.zeros((71, width), dtype=np.uint8, order="C")
+    data[:, ::3] = 7
+    data[:, 1::3] = 1
+    for y in range(changes):
+        data[y + 1:, -1] ^= 3
+    assert ours.encode(data) == ref.encode(np.asfortranarray(data))

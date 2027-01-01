@@ -78,6 +78,125 @@ fn rles_from_seq(objs: &Bound<'_, PyAny>) -> PyResult<Vec<Rle>> {
     Ok(out)
 }
 
+/// A C-order plane stores adjacent columns together. Record only vertical
+/// transitions, then emit in COCO column order. A dense column abandons the
+/// bounded scratch and uses the general tiled encoder.
+#[cfg(target_arch = "x86_64")]
+fn sparse_plane(data: &[u8], h: usize, w: usize) -> Option<Vec<u8>> {
+    if h < 32 || w < 64 || w > 4096 || h > u16::MAX as usize {
+        return None;
+    }
+    let mut changes = vec![[0u16; 32]; w];
+    let mut lengths = vec![0u8; w];
+    let record = |pos: usize| -> Option<()> {
+        let col = pos % w;
+        let n = &mut lengths[col];
+        *changes[col].get_mut(*n as usize)? = (1 + pos / w) as u16;
+        *n += 1;
+        Some(())
+    };
+    // Compare two flat streams one row apart. Across a row boundary the
+    // same offset still names the pixel immediately below its predecessor.
+    let n = data.len() - w;
+    rle::visit_changes(data, w, record)?;
+    let mut counts = Vec::with_capacity(w * 2);
+    let mut last = 0;
+    let mut before = 0;
+    for col in 0..w {
+        let base = (col * h) as u32;
+        // At y=0 the predecessor is the previous column's last row,
+        // except for the implicit background byte at the very start.
+        if data[col] != before {
+            counts.push(base - last);
+            last = base;
+        }
+        before = data[n + col];
+        for &y in &changes[col][..lengths[col] as usize] {
+            let pos = base + u32::from(y);
+            counts.push(pos - last);
+            last = pos;
+        }
+    }
+    counts.push(data.len() as u32 - last);
+    let mut out = Vec::new();
+    rle::encode_counts_to_string(&counts, &mut out);
+    Some(out)
+}
+
+/// Transpose sixteen rows of sixteen adjacent bytes. Each unpack doubles
+/// the number of consecutive rows per lane, keeping the columns in order.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn transpose(data: &[u8], stride: usize) -> [[u8; 16]; 16] {
+    use std::arch::x86_64::*;
+    // SAFETY: SSE2 is baseline on x86-64. Every row is bounds-checked and
+    // __m128i has exactly the same size and valid bit patterns as [u8; 16].
+    unsafe {
+        let mut rows = [_mm_setzero_si128(); 16];
+        for (i, row) in rows.iter_mut().enumerate() {
+            let bytes = &data[i * stride..i * stride + 16];
+            *row = _mm_loadu_si128(bytes.as_ptr().cast());
+        }
+        macro_rules! stage {
+            ($width:expr, $lo:ident, $hi:ident) => {
+                for group in rows.chunks_exact_mut(2 * $width) {
+                    let mut merged = [_mm_setzero_si128(); 2 * $width];
+                    for i in 0..$width {
+                        let (a, b) = (group[i], group[i + $width]);
+                        merged[2 * i] = $lo(a, b);
+                        merged[2 * i + 1] = $hi(a, b);
+                    }
+                    group.copy_from_slice(&merged);
+                }
+            };
+        }
+        stage!(1, _mm_unpacklo_epi8, _mm_unpackhi_epi8);
+        stage!(2, _mm_unpacklo_epi16, _mm_unpackhi_epi16);
+        stage!(4, _mm_unpacklo_epi32, _mm_unpackhi_epi32);
+        stage!(8, _mm_unpacklo_epi64, _mm_unpackhi_epi64);
+        std::mem::transmute::<[__m128i; 16], [[u8; 16]; 16]>(rows)
+    }
+}
+
+/// A full tile contains 16 / N pixels per row, each with N interleaved
+/// planes. Feed the encoder successive columns without a whole-image copy.
+#[cfg(target_arch = "x86_64")]
+fn encode_tiled<const N: usize>(
+    data: &[u8],
+    h: usize,
+    w: usize,
+    i0: usize,
+    i1: usize,
+) -> Vec<RleEncoder> {
+    let columns = 16 / N;
+    let mut encoders: Vec<_> = (i0..i1).map(|_| RleEncoder::new()).collect();
+    let mut strip = vec![0u8; h * columns * (i1 - i0)];
+    for x in (0..w).step_by(columns) {
+        let width = columns.min(w - x);
+        let full = if width == columns { h / 16 * 16 } else { 0 };
+        for y in (0..full).step_by(16) {
+            let tile = transpose(&data[(y * w + x) * N..], w * N);
+            for plane in i0..i1 {
+                for dx in 0..columns {
+                    let start = ((plane - i0) * columns + dx) * h + y;
+                    strip[start..start + 16].copy_from_slice(&tile[dx * N + plane]);
+                }
+            }
+        }
+        for (b, enc) in encoders.iter_mut().enumerate() {
+            let start = b * columns * h;
+            let dst = &mut strip[start..start + width * h];
+            for dx in 0..width {
+                for y in full..h {
+                    dst[dx * h + y] = data[(y * w + x + dx) * N + i0 + b];
+                }
+            }
+            enc.push_slice(dst);
+        }
+    }
+    encoders
+}
+
 /// Encode a batch of planes `i0..i1` (`1 <= i1 - i0 <= 8`) from a C-contiguous
 /// `(h, w, n)` array using 16x8 L1-resident tiles streamed into [`RleEncoder`]s.
 fn encode_c_planes(
@@ -88,6 +207,41 @@ fn encode_c_planes(
     i0: usize,
     i1: usize,
 ) -> Vec<Vec<u8>> {
+    #[cfg(target_arch = "x86_64")]
+    if n == 1 {
+        if let Some(bytes) = sparse_plane(data, h, w) {
+            return vec![bytes];
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    let encoders = match n {
+        1 if w >= 16 => encode_tiled::<1>(data, h, w, i0, i1),
+        2 if w >= 8 => encode_tiled::<2>(data, h, w, i0, i1),
+        4 if w >= 4 => encode_tiled::<4>(data, h, w, i0, i1),
+        8 if w >= 2 => encode_tiled::<8>(data, h, w, i0, i1),
+        _ => encode_strips(data, h, w, n, i0, i1),
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let encoders = encode_strips(data, h, w, n, i0, i1);
+    encoders
+        .into_iter()
+        .map(|enc| {
+            let cnts = enc.finish();
+            let mut s = Vec::new();
+            rle::encode_counts_to_string(&cnts, &mut s);
+            s
+        })
+        .collect()
+}
+
+fn encode_strips(
+    data: &[u8],
+    h: usize,
+    w: usize,
+    n: usize,
+    i0: usize,
+    i1: usize,
+) -> Vec<RleEncoder> {
     const STRIP: usize = 8;
     const YBLOCK: usize = 16;
     let batch = i1 - i0;
@@ -148,14 +302,6 @@ fn encode_c_planes(
         }
     }
     encoders
-        .into_iter()
-        .map(|enc| {
-            let cnts = enc.finish();
-            let mut s = Vec::new();
-            rle::encode_counts_to_string(&cnts, &mut s);
-            s
-        })
-        .collect()
 }
 
 /// Keep the array borrow alive through the last Rayon read, including for
@@ -232,9 +378,8 @@ pub fn encode<'py>(
                 .map_init(
                     || Vec::with_capacity(256),
                     |cnts, i| {
-                        Rle::encode_into(&data[i * plane_len..(i + 1) * plane_len], cnts);
                         let mut s = Vec::new();
-                        rle::encode_counts_to_string(cnts, &mut s);
+                        rle::encode_plane(&data[i * plane_len..(i + 1) * plane_len], cnts, &mut s);
                         s
                     },
                 )
@@ -246,8 +391,7 @@ pub fn encode<'py>(
             let mut cnts = Vec::with_capacity(256);
             let mut s = Vec::new();
             for i in 0..n {
-                Rle::encode_into(&data[i * plane_len..(i + 1) * plane_len], &mut cnts);
-                rle::encode_counts_to_string(&cnts, &mut s);
+                rle::encode_plane(&data[i * plane_len..(i + 1) * plane_len], &mut cnts, &mut s);
                 out.append(rle_bytes_to_dict(py, h32, w32, &s)?)?;
             }
         }

@@ -277,6 +277,275 @@ impl Rle {
     }
 }
 
+/// Visit each offset i where data[i] differs from data[i + stride].
+/// Use stride 1 for a Fortran plane and the row width for a C plane.
+/// A callback returning None stops the walk and requests a fallback.
+#[cfg(target_arch = "x86_64")]
+pub fn visit_changes(
+    data: &[u8],
+    stride: usize,
+    record: impl FnMut(usize) -> Option<()>,
+) -> Option<()> {
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: runtime detection protects the AVX2 entry point.
+        return unsafe { changes_avx2(data, stride, record) };
+    }
+    visit_blocks(data, stride, record, changed_sse2)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn changed_sse2(top: &[u8; 64], below: &[u8; 64]) -> u64 {
+    use std::arch::x86_64::*;
+    let mut bits = 0u64;
+    // SAFETY: four complete 16-byte loads per array. SSE2 is baseline.
+    unsafe {
+        for i in 0..4 {
+            let a = _mm_loadu_si128(top.as_ptr().add(i * 16).cast());
+            let b = _mm_loadu_si128(below.as_ptr().add(i * 16).cast());
+            bits |= (_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) as u64) << (i * 16);
+        }
+    }
+    !bits
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn changes_avx2(
+    data: &[u8],
+    stride: usize,
+    record: impl FnMut(usize) -> Option<()>,
+) -> Option<()> {
+    use std::arch::x86_64::*;
+    visit_blocks(data, stride, record, |top, below| {
+        // SAFETY: both arrays hold two full vectors. Only the runtime
+        // checked AVX2 entry point supplies this comparison.
+        let mut bits = 0u64;
+        for i in 0..2 {
+            let a = _mm256_loadu_si256(top.as_ptr().add(i * 32).cast());
+            let b = _mm256_loadu_si256(below.as_ptr().add(i * 32).cast());
+            bits |= (_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32 as u64) << (i * 32);
+        }
+        !bits
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn visit_blocks(
+    data: &[u8],
+    stride: usize,
+    mut record: impl FnMut(usize) -> Option<()>,
+    changed: impl Fn(&[u8; 64], &[u8; 64]) -> u64,
+) -> Option<()> {
+    let n = data.len().checked_sub(stride)?;
+    let mut base = 0;
+    while base + 64 <= n {
+        let mut bits = changed(
+            data[base..base + 64].try_into().unwrap(),
+            data[base + stride..base + stride + 64].try_into().unwrap(),
+        );
+        while bits != 0 {
+            record(base + bits.trailing_zeros() as usize)?;
+            bits &= bits - 1;
+        }
+        base += 64;
+    }
+    for i in base..n {
+        if data[i] != data[i + stride] {
+            record(i)?;
+        }
+    }
+    Some(())
+}
+
+/// Bit i marks a run starting at byte i, including the transition from
+/// the preceding block. Compare raw bytes, including non-binary masks.
+#[inline(always)]
+fn transitions(block: &[u8], previous: u8) -> u32 {
+    assert_eq!(block.len(), 32);
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is part of the x86-64 baseline. Both unaligned loads are
+    // entirely within the caller's 32-byte chunk.
+    unsafe {
+        use std::arch::x86_64::*;
+        let a = _mm_loadu_si128(block.as_ptr().cast());
+        let b = _mm_loadu_si128(block.as_ptr().add(16).cast());
+        let p = _mm_or_si128(_mm_slli_si128::<1>(a), _mm_cvtsi32_si128(previous.into()));
+        let q = _mm_or_si128(_mm_slli_si128::<1>(b), _mm_srli_si128::<15>(a));
+        let lo = _mm_movemask_epi8(_mm_cmpeq_epi8(a, p));
+        let hi = _mm_movemask_epi8(_mm_cmpeq_epi8(b, q));
+        !((lo | (hi << 16)) as u32)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut diff = u32::from(block[0] != previous);
+        for i in 1..32 {
+            diff |= u32::from(block[i] != block[i - 1]) << i;
+        }
+        diff
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Runs {
+    lengths: [u8; 8],
+    len: u8,
+    tail: u8,
+}
+
+// A byte of transition bits determines up to eight completed lengths. The
+// first length continues the previous group, and the final run remains open.
+static RUNS: [Runs; 256] = {
+    let mut table = [Runs {
+        lengths: [0; 8],
+        len: 0,
+        tail: 8,
+    }; 256];
+    let mut i = 1;
+    while i < 256 {
+        let mut mask = i as u8;
+        let mut start = 0;
+        while mask != 0 {
+            let end = mask.trailing_zeros() as u8;
+            let row = &mut table[i];
+            row.lengths[row.len as usize] = end - start;
+            row.len += 1;
+            row.tail = 8 - end;
+            start = end;
+            mask &= mask - 1;
+        }
+        i += 1;
+    }
+    table
+};
+
+/// Keep short runs in byte lanes. A run exceeding the lane limit restarts
+/// the ordinary u32 encoder, so the density probe affects only performance.
+fn short_runs(mask: &[u8], out: &mut Vec<u8>) -> bool {
+    out.clear();
+    let mut open = 0u8;
+    let mut previous = 0;
+    let mut largest = 0;
+    let mut blocks = mask.chunks_exact(32);
+    for block in &mut blocks {
+        if open > 223 {
+            return false;
+        }
+        let bits = transitions(block, previous);
+        previous = block[31];
+        // Every lane ends a run. Only the first length carries across blocks.
+        if bits == u32::MAX {
+            let start = out.len();
+            out.extend_from_slice(&[1; 32]);
+            out[start] = open;
+            largest |= open;
+            open = 1;
+            continue;
+        }
+        out.reserve(32);
+        for byte in bits.to_le_bytes() {
+            let mut row = RUNS[byte as usize];
+            row.lengths[0] += open;
+            largest |= row.lengths[0];
+            open = if byte == 0 { open + 8 } else { row.tail };
+            let len = out.len() + row.len as usize;
+            out.extend_from_slice(&row.lengths);
+            out.truncate(len);
+        }
+    }
+    for &b in blocks.remainder() {
+        if b != previous {
+            out.push(open);
+            largest |= open;
+            open = 0;
+            previous = b;
+        }
+        if open == 255 {
+            return false;
+        }
+        open += 1;
+    }
+    out.push(open);
+    // All internal lengths in the table are <= 7. If every other length
+    // also fits four bits then every signed difference fits five bits.
+    if largest | open <= 15 {
+        // Work backwards so the two preceding lengths remain intact.
+        // Snapshot the overlapping inputs before writing each block.
+        let mut end = out.len();
+        while end >= 35 {
+            let start = end - 32;
+            let prev: [u8; 32] = out[start - 2..end - 2].try_into().unwrap();
+            for (x, y) in out[start..end].iter_mut().zip(prev) {
+                *x = 48 + (x.wrapping_sub(y) & 31);
+            }
+            end = start;
+        }
+        for i in (3..end).rev() {
+            out[i] = 48 + (out[i].wrapping_sub(out[i - 2]) & 31);
+        }
+        for head in out.iter_mut().take(3) {
+            *head += 48;
+        }
+    } else {
+        // Runs fit one unsigned byte, so a signed difference always fits
+        // one or two COCO bytes. Handle stretches of short runs together.
+        let mut packed = Vec::with_capacity(out.len());
+        let mut i = 0;
+        while i < out.len() {
+            if i >= 3 && i + 8 <= out.len() {
+                let cur = u64::from_le_bytes(out[i..i + 8].try_into().unwrap());
+                let prev = u64::from_le_bytes(out[i - 2..i + 6].try_into().unwrap());
+                if (cur | prev) & 0xf0f0_f0f0_f0f0_f0f0 == 0 {
+                    let delta = ((cur | 0x8080_8080_8080_8080) - prev) & 0x1f1f_1f1f_1f1f_1f1f;
+                    packed.extend_from_slice(&(delta + 0x3030_3030_3030_3030).to_le_bytes());
+                    i += 8;
+                    continue;
+                }
+            }
+            let delta = i32::from(out[i]) - if i >= 3 { i32::from(out[i - 2]) } else { 0 };
+            if (-16..=15).contains(&delta) {
+                packed.push(48 + (delta as u8 & 31));
+            } else {
+                packed.push(80 + (delta as u8 & 31));
+                packed.push(48 + ((delta >> 5) as u8 & 31));
+            }
+            i += 1;
+        }
+        *out = packed;
+    }
+    true
+}
+
+/// Write COCO ASCII runs directly for densely changing contiguous planes.
+pub fn encode_plane(mask: &[u8], counts: &mut Vec<u32>, out: &mut Vec<u8>) {
+    if mask.len() >= 256 && transitions(&mask[..32], 0).count_ones() >= 11 && short_runs(mask, out)
+    {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if mask.len() >= 256 && mask.len() <= u32::MAX as usize {
+        counts.clear();
+        if mask[0] != 0 {
+            counts.push(0);
+        }
+        let mut last = 0;
+        // An unequal adjacent pair ends a run just after the first byte.
+        visit_changes(mask, 1, |i| {
+            let next = (i + 1) as u32;
+            counts.push(next - last);
+            last = next;
+            Some(())
+        })
+        .expect("a nonempty plane and an infallible visitor");
+        counts.push(mask.len() as u32 - last);
+        encode_counts_to_string(counts, out);
+        return;
+    }
+    Rle::encode_into(mask, counts);
+    encode_counts_to_string(counts, out);
+}
+
 /// Streaming run-length encoder matching [`Rle::encode`] byte for byte.
 pub struct RleEncoder {
     p: u8,
@@ -322,12 +591,7 @@ impl RleEncoder {
                 c += 32;
                 continue;
             }
-            // Build a 32-bit mask of byte transitions so sparse blocks only
-            // execute one iteration per transition with exact raw-byte equality.
-            let mut diff = u32::from(block[0] != p);
-            for i in 1..32 {
-                diff |= u32::from(block[i] != block[i - 1]) << i;
-            }
+            let mut diff = transitions(block, p);
             let mut last = 0u32;
             while diff != 0 {
                 let idx = diff.trailing_zeros();
@@ -671,6 +935,28 @@ fn decode_counts_into<const ESCAPED: bool>(s: &[u8], cnts: &mut Vec<u32>) {
     }
 
     while p < len {
+        // Eight bytes in 48..=79 are each complete, unescaped deltas.
+        // The two parity chains are independent modulo 2^32. Decode each
+        // chain in its original order and append the runs together.
+        if len - p >= 8 {
+            let word = u64::from_le_bytes(s[p..p + 8].try_into().unwrap());
+            let low = word & 0x7f7f_7f7f_7f7f_7f7f;
+            let bad = word | (low + 0x3030_3030_3030_3030) | !(low + 0x5050_5050_5050_5050);
+            if bad & 0x8080_8080_8080_8080 == 0 {
+                let mut lanes = [prev2 as u32, prev1 as u32];
+                let mut runs = [0; 8];
+                for (i, b) in word.to_le_bytes().into_iter().enumerate() {
+                    let delta = (((b - 48) as i8) << 3) >> 3;
+                    lanes[i % 2] = lanes[i % 2].wrapping_add_signed(i32::from(delta));
+                    runs[i] = lanes[i % 2];
+                }
+                cnts.extend_from_slice(&runs);
+                prev2 = lanes[0] as i64;
+                prev1 = lanes[1] as i64;
+                p += 8;
+                continue;
+            }
+        }
         let b0 = s[p];
         let c0 = b0.wrapping_sub(48);
         if (c0 & 0x20) == 0 {
@@ -1415,8 +1701,8 @@ pub struct PolyScratch {
 /// column change and keeps it only when `floor(xd) == xd`, this tests
 /// `u mod 5 == 2` first. For every `i32` `u` the two tests agree: the quotient
 /// is exactly `k + 0.5` when `u = 5k + 2`, and otherwise lies at least 0.2 from
-/// an integer, far beyond one rounding error at this magnitude. The kept
-/// crossings use the unchanged floating-point expressions, and
+/// an integer, far beyond one rounding error at this magnitude. The edge
+/// interpolation retains its platform-specific rounding, and
 /// `rle_fr_poly_reference` in the tests checks the result bit for bit.
 pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle {
     let k = xy.len() / 2;
@@ -1441,9 +1727,6 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
 
     let a = &mut s.a;
     a.clear();
-    // `w - 1` on C's unsigned `siz`: for w == 0 it wraps to a huge value
-    // rather than -1, which changes the comparison. Reproduce it.
-    let x_max = (w as u64).wrapping_sub(1) as f64;
     let mut previous: Option<(i32, i32)> = None;
     // Keep the points where the trace crosses a column boundary, downsampled
     // back to pixel coordinates.
@@ -1451,20 +1734,17 @@ pub fn rle_fr_poly_into(xy: &[f64], h: u32, w: u32, s: &mut PolyScratch) -> Rle 
         if let Some((pu, pv)) = *previous {
             if u != pu {
                 let column = if u < pu { u } else { u.wrapping_sub(1) };
-                if column.rem_euclid(5) == 2 {
-                    let xd = (column as f64 + 0.5) / scale - 0.5;
-                    if !(xd < 0.0 || xd > x_max) {
-                        let mut yd = (if v < pv { v } else { pv }) as f64;
-                        yd = (yd + 0.5) / scale - 0.5;
-                        if yd < 0.0 {
-                            yd = 0.0;
-                        } else if yd > h as f64 {
-                            yd = h as f64;
-                        }
-                        yd = yd.ceil();
-                        // Store the column-major index directly. C multiplies
-                        // in int and then casts to uint.
-                        a.push(c_i32(xd).wrapping_mul(h as i32).wrapping_add(c_i32(yd)) as u32);
+                if column >= 2 && column % 5 == 2 {
+                    let xd = (column as u32) / 5;
+                    // w-1 wraps to a huge unsigned limit in C when w is zero.
+                    if w == 0 || xd < w {
+                        // For integer z = min(v,pv), ceil((z+.5)/5-.5)
+                        // equals floor((z+2)/5). At z=5k+2, division yields
+                        // exactly k+.5. All other results are at least .2
+                        // away from an integer throughout i32. Negative z
+                        // clamps to zero and positive z+2 fits a u32.
+                        let yd = ((v.min(pv).max(0) as u32 + 2) / 5).min(h);
+                        a.push(xd.wrapping_mul(h).wrapping_add(yd));
                     }
                 }
             }
@@ -3148,6 +3428,42 @@ mod tests {
                 .iter()
                 .zip(&borrowed)
                 .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+
+    #[test]
+    fn packed_runs_match_scalar_at_every_byte_pattern_and_tail() {
+        let mut buf = Vec::new();
+        let mut counts = Vec::new();
+        for pattern in 0..256u32 {
+            for tail in 0..32 {
+                let mut mask: Vec<u8> = (0..256 + tail).map(|i| (i % 2) as u8).collect();
+                for i in 0..8 {
+                    mask[64 + i] = mask[63 + i] ^ ((pattern >> i) as u8 & 1);
+                }
+                let mut expected = Vec::new();
+                let reference = encode_reference(&mask);
+                encode_counts_to_string(&reference, &mut expected);
+                encode_plane(&mask, &mut counts, &mut buf);
+                assert_eq!(buf, expected);
+                assert_eq!(decode_counts(&buf, false), reference);
+            }
+        }
+    }
+
+    #[test]
+    fn integer_grid_crossings_match_float_reference() {
+        for h in [0, 1, 7, 23] {
+            for w in [0, 1, 7, 23] {
+                for i in -15..90 {
+                    let y = i as f64 / 5.0;
+                    let xy = [-1.5, y, 10.75, y, 12.25, y + 0.4, 1.3, y + 5.2];
+                    assert_eq!(
+                        rle_fr_poly(&xy, h, w).cnts,
+                        rle_fr_poly_reference(&xy, h, w).cnts
+                    );
+                }
+            }
         }
     }
 
