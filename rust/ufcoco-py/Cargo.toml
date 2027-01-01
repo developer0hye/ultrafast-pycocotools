@@ -24,3 +24,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 pyo3 = { version = "0.29", features = ["extension-module"] }
 numpy = "0.29"
+
+[build-dependencies]
+# Use the target interpreter's Py_GIL_DISABLED flag for NumPy borrows.
+pyo3-build-config = "0.29"

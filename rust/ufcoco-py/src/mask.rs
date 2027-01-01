@@ -5,7 +5,7 @@
 //! and `mask_util.area(rle)[0]` and will break on a `str` where they expected
 //! `bytes` or a `float64` where they expected `uint32`.
 
-use numpy::ndarray::{Array1, Array2, Array3, ShapeBuilder};
+use numpy::ndarray::{Array1, Array2, Array3, ArrayViewD, ShapeBuilder};
 use numpy::{IntoPyArray, PyArray2, PyArray3, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::intern;
@@ -158,31 +158,19 @@ fn encode_c_planes(
         .collect()
 }
 
-/// Immutable view of a non-empty 3-D strided `(h, w, n)` byte array, valid for
-/// the lifetime of the `PyReadonlyArrayDyn` borrow.
-struct StridedMask {
-    ptr: *const u8,
-    h: usize,
-    w: usize,
-    sy: isize,
-    sx: isize,
-    si: isize,
-}
+/// Keep the array borrow alive through the last Rayon read, including for
+/// reversed views. ArrayView supplies Sync and ties the pointer to the borrow.
+struct StridedMask<'a>(ArrayViewD<'a, u8>);
 
-// SAFETY: The caller holds the GIL and an immutable `PyReadonlyArrayDyn` borrow
-// for the entire duration of the parallel read; no thread mutates the buffer.
-unsafe impl Sync for StridedMask {}
-
-impl StridedMask {
+impl StridedMask<'_> {
     fn encode_plane(&self, i: usize, col_buf: &mut Vec<u8>) -> Vec<u8> {
         let mut enc = RleEncoder::new();
-        let h = self.h;
-        let w = self.w;
-        let sy = self.sy;
-        let sx = self.sx;
+        let (h, w) = (self.0.shape()[0], self.0.shape()[1]);
+        let strides = self.0.strides();
+        let (sy, sx) = (strides[0], strides[1]);
         // SAFETY: `0 <= i < n`, `0 <= x < w`, `0 <= y < h` are guaranteed by
         // `ArrayViewD`'s shape and strides for non-empty arrays.
-        let plane_ptr = unsafe { self.ptr.offset(i as isize * self.si) };
+        let plane_ptr = unsafe { self.0.as_ptr().offset(i as isize * strides[2]) };
         if sy == 1 {
             for x in 0..w {
                 let col =
@@ -293,15 +281,7 @@ pub fn encode<'py>(
     }
 
     // General strided `(h, w, n)` layout (e.g. sliced or reversed views).
-    let strides = arr.strides();
-    let view = StridedMask {
-        ptr: arr.as_ptr(),
-        h,
-        w,
-        sy: strides[0],
-        sx: strides[1],
-        si: strides[2],
-    };
+    let view = StridedMask(arr);
     let encoded: Vec<Vec<u8>> = if parallel {
         (0..n)
             .into_par_iter()

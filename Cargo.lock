@@ -343,6 +343,7 @@ version = "0.1.20"
 dependencies = [
  "numpy",
  "pyo3",
+ "pyo3-build-config",
  "rayon",
  "serde",
  "serde_json",

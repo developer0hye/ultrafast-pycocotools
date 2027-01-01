@@ -16,8 +16,8 @@
 //! `convert(value, kind)` the caller passes, so the conversion rules stay
 //! NumPy's.
 
-use numpy::ndarray::{Array1, Array2};
-use numpy::{IntoPyArray, PyArrayDyn, PyArrayMethods, PyUntypedArrayMethods};
+use numpy::ndarray::{Array1, Array2, ArrayView, Dimension};
+use numpy::{Element, IntoPyArray, PyArray, PyArrayDyn, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -67,116 +67,109 @@ impl Shape {
     }
 }
 
-// The NumPy fast paths read through `as_array` rather than `readonly()`.
-// SAFETY: the GIL is held for as long as each view lives, no Python code runs
-// meanwhile, and no Rust code holds a mutable view of any array. The crate's
-// dynamic borrow tracking, which `readonly()` adds on top of that, only tracks
-// Rust borrows: it never stopped Python code from writing to an array, so it
-// adds no guarantee here, and it cost more than reading a batch's arrays. The
-// module declares `gil_used = true`, so free-threaded interpreters keep the
-// GIL enabled while it is loaded.
-
-/// Append a NumPy array of a common dtype as float64 in C order and return
-/// its shape, or `None` for anything else.
-fn typed_f64(value: &Bound<'_, PyAny>, out: &mut Vec<f64>) -> Option<Shape> {
-    if let Ok(array) = value.cast::<PyArrayDyn<f64>>() {
-        let view = unsafe { array.as_array() };
-        match view.as_slice() {
-            Some(values) => out.extend_from_slice(values),
-            None => out.extend(view.iter().copied()),
-        }
-        return Some(Shape::from_slice(view.shape()));
+/// Keep the view local to the copy. As with NumPy itself, callers must not
+/// mutate or resize an input while a call is using it.
+#[inline]
+fn with_array<T: Element, D: Dimension, R>(
+    array: &Bound<'_, PyArray<T, D>>,
+    read: impl FnOnce(ArrayView<'_, T, D>) -> R,
+) -> PyResult<R> {
+    // NumPy permits a misaligned buffer, but a Rust reference must be aligned.
+    let aligned;
+    let array = if array.is_aligned() {
+        array
+    } else {
+        aligned = array.cast_array::<T>(false)?;
+        &aligned
+    };
+    // On a free-threaded interpreter another call can hold a mutable Rust
+    // borrow. Track the read until the callback has finished copying.
+    #[cfg(Py_GIL_DISABLED)]
+    {
+        let guard = array.try_readonly()?;
+        Ok(read(guard.as_array()))
     }
+    #[cfg(not(Py_GIL_DISABLED))]
+    {
+        // SAFETY: these copies hold the GIL, never call back into Python and
+        // cannot overlap a mutable Rust borrow. Avoid per-array locking here.
+        Ok(read(unsafe { array.as_array() }))
+    }
+}
+
+/// Append common numeric arrays in C order, preserving NumPy's conversion
+/// fallback for all other dtypes.
+fn typed_f64(value: &Bound<'_, PyAny>, out: &mut Vec<f64>) -> Option<PyResult<Shape>> {
     macro_rules! typed {
         ($($t:ty),*) => {$(
             if let Ok(array) = value.cast::<PyArrayDyn<$t>>() {
-                let view = unsafe { array.as_array() };
-                match view.as_slice() {
-                    Some(values) => out.extend(values.iter().map(|&x| x as f64)),
-                    None => out.extend(view.iter().map(|&x| x as f64)),
-                }
-                return Some(Shape::from_slice(view.shape()));
+                return Some(with_array(array, |view| {
+                    match view.as_slice() {
+                        Some(values) => out.extend(values.iter().map(|&x| x as f64)),
+                        None => out.extend(view.iter().map(|&x| x as f64)),
+                    }
+                    Shape::from_slice(view.shape())
+                }));
             }
         )*};
     }
-    typed!(f32, i64, i32);
+    typed!(f64, f32, i64, i32);
     None
 }
 
-/// Fast path for reading contiguous aligned `(n, 4)` `f64` or `f32` box arrays
-/// straight into `dest` without going through a scratch buffer.
+/// Read common detector boxes directly into the destination.
 fn typed_boxes_direct(
     value: &Bound<'_, PyAny>,
     n: usize,
     xyxy: bool,
     dest: &mut Vec<[f64; 4]>,
-) -> bool {
-    if let Ok(array) = value.cast::<numpy::PyArray2<f64>>() {
-        if array.shape() == [n, 4] && array.is_c_contiguous() && array.is_aligned() {
-            if let Ok(s) = unsafe { array.as_slice() } {
-                dest.reserve(n);
-                if xyxy {
-                    for b in s.chunks_exact(4) {
-                        dest.push([b[0], b[1], b[2] - b[0], b[3] - b[1]]);
-                    }
-                } else {
-                    for b in s.chunks_exact(4) {
-                        dest.push([b[0], b[1], b[2], b[3]]);
-                    }
+) -> PyResult<bool> {
+    macro_rules! boxes {
+        ($t:ty) => {
+            if let Ok(array) = value.cast::<numpy::PyArray2<$t>>() {
+                if array.shape() != [n, 4] || !array.is_c_contiguous() {
+                    return Ok(false);
                 }
-                return true;
-            }
-        }
-        return false;
-    }
-    if let Ok(array) = value.cast::<numpy::PyArray2<f32>>() {
-        if array.shape() == [n, 4] && array.is_c_contiguous() && array.is_aligned() {
-            if let Ok(s) = unsafe { array.as_slice() } {
-                dest.reserve(n);
-                if xyxy {
-                    for b in s.chunks_exact(4) {
-                        let (x0, y0, x1, y1) =
-                            (b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64);
-                        dest.push([x0, y0, x1 - x0, y1 - y0]);
+                return with_array(array, |view| {
+                    let Some(values) = view.as_slice() else {
+                        return false;
+                    };
+                    dest.reserve(n);
+                    for b in values.chunks_exact(4) {
+                        let (x, y, a, b) = (b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64);
+                        dest.push(if xyxy {
+                            [x, y, a - x, b - y]
+                        } else {
+                            [x, y, a, b]
+                        });
                     }
-                } else {
-                    for b in s.chunks_exact(4) {
-                        dest.push([b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64]);
-                    }
-                }
-                return true;
+                    true
+                });
             }
-        }
-        return false;
+        };
     }
-    false
+    boxes!(f64);
+    boxes!(f32);
+    Ok(false)
 }
 
-/// Append a NumPy array of a common integer dtype as int64 in C order and
-/// return how many values were read, or `None` for anything else.
-fn typed_i64(value: &Bound<'_, PyAny>, out: &mut Vec<i64>) -> Option<usize> {
-    let before = out.len();
-    if let Ok(array) = value.cast::<PyArrayDyn<i64>>() {
-        let view = unsafe { array.as_array() };
-        match view.as_slice() {
-            Some(values) => out.extend_from_slice(values),
-            None => out.extend(view.iter().copied()),
-        }
-        return Some(out.len() - before);
-    }
+/// Append a common integer array as int64 in C order.
+fn typed_i64(value: &Bound<'_, PyAny>, out: &mut Vec<i64>) -> Option<PyResult<usize>> {
     macro_rules! typed {
         ($($t:ty),*) => {$(
             if let Ok(array) = value.cast::<PyArrayDyn<$t>>() {
-                let view = unsafe { array.as_array() };
-                match view.as_slice() {
-                    Some(values) => out.extend(values.iter().map(|&x| x as i64)),
-                    None => out.extend(view.iter().map(|&x| x as i64)),
-                }
-                return Some(out.len() - before);
+                return Some(with_array(array, |view| {
+                    let before = out.len();
+                    match view.as_slice() {
+                        Some(values) => out.extend(values.iter().map(|&x| x as i64)),
+                        None => out.extend(view.iter().map(|&x| x as i64)),
+                    }
+                    out.len() - before
+                }));
             }
         )*};
     }
-    typed!(i32, i16, i8, u8, u16, u32, bool);
+    typed!(i64, i32, i16, i8, u8, u16, u32, bool);
     None
 }
 
@@ -203,18 +196,19 @@ fn read_f64(
     out: &mut Vec<f64>,
 ) -> PyResult<Shape> {
     if let Some(shape) = typed_f64(value, out) {
-        return Ok(shape);
+        return shape;
     }
     if let Some(shape) = numpy_of(value).and_then(|array| typed_f64(&array, out)) {
-        return Ok(shape);
+        return shape;
     }
     let converted = convert.call1((value, intern!(value.py(), "f64")))?;
-    let view = unsafe { converted.cast::<PyArrayDyn<f64>>()?.as_array() };
-    match view.as_slice() {
-        Some(values) => out.extend_from_slice(values),
-        None => out.extend(view.iter().copied()),
-    }
-    Ok(Shape::from_slice(view.shape()))
+    with_array(converted.cast::<PyArrayDyn<f64>>()?, |view| {
+        match view.as_slice() {
+            Some(values) => out.extend_from_slice(values),
+            None => out.extend(view.iter().copied()),
+        }
+        Shape::from_slice(view.shape())
+    })
 }
 
 /// Append `value` as int64 in C order; returns how many values were read.
@@ -224,19 +218,20 @@ fn read_i64(
     out: &mut Vec<i64>,
 ) -> PyResult<usize> {
     if let Some(n) = typed_i64(value, out) {
-        return Ok(n);
+        return n;
     }
     if let Some(n) = numpy_of(value).and_then(|array| typed_i64(&array, out)) {
-        return Ok(n);
+        return n;
     }
     let before = out.len();
     let converted = convert.call1((value, intern!(value.py(), "i64")))?;
-    let view = unsafe { converted.cast::<PyArrayDyn<i64>>()?.as_array() };
-    match view.as_slice() {
-        Some(values) => out.extend_from_slice(values),
-        None => out.extend(view.iter().copied()),
-    }
-    Ok(out.len() - before)
+    with_array(converted.cast::<PyArrayDyn<i64>>()?, |view| {
+        match view.as_slice() {
+            Some(values) => out.extend_from_slice(values),
+            None => out.extend(view.iter().copied()),
+        }
+        out.len() - before
+    })
 }
 
 fn lookup<'py>(
@@ -322,7 +317,7 @@ impl<'py> Reader<'_, 'py> {
         let n = read_i64(labels, self.convert, &mut side.cat)?;
         // Common detector output already has the destination row layout.
         // Other layouts and shapes retain the normal conversion and validation.
-        if typed_boxes_direct(boxes, n, self.xyxy, &mut side.boxes) {
+        if typed_boxes_direct(boxes, n, self.xyxy, &mut side.boxes)? {
             side.img.resize(side.img.len() + n, i as u32);
             return Ok(n);
         }
@@ -591,15 +586,24 @@ pub fn box_batch<'py>(
     let kept = score.len();
     let d = PyDict::new(py);
     d.set_item(intern!(py, "image_ids"), image_ids)?;
-    d.set_item(intern!(py, "det_cat"), Array1::from_vec(det_cat).into_pyarray(py))?;
-    d.set_item(intern!(py, "score"), Array1::from_vec(score).into_pyarray(py))?;
+    d.set_item(
+        intern!(py, "det_cat"),
+        Array1::from_vec(det_cat).into_pyarray(py),
+    )?;
+    d.set_item(
+        intern!(py, "score"),
+        Array1::from_vec(score).into_pyarray(py),
+    )?;
     d.set_item(
         intern!(py, "outcome"),
         Array2::from_shape_vec((kept, t_n), outcome)
             .map_err(|e| PyValueError::new_err(e.to_string()))?
             .into_pyarray(py),
     )?;
-    d.set_item(intern!(py, "gt_cat"), Array1::from_vec(gt_cat).into_pyarray(py))?;
+    d.set_item(
+        intern!(py, "gt_cat"),
+        Array1::from_vec(gt_cat).into_pyarray(py),
+    )?;
     d.set_item(intern!(py, "npig"), Array1::from_vec(npig).into_pyarray(py))?;
     Ok(d)
 }
