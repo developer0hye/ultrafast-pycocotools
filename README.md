@@ -45,6 +45,29 @@ Prebuilt wheels need no Rust compiler; NumPy is installed as a dependency.
 Other platforms build from source with a stable [Rust toolchain](https://rustup.rs/):
 `pip install git+https://github.com/developer0hye/ultrafast-pycocotools`.
 
+### Free-threaded Python
+
+The development branch supports CPython 3.15t. Release 0.1.20 requires the GIL.
+To check a development build, run the following in a fresh 3.15t environment
+without setting `PYTHON_GIL` or `-X gil`.
+
+```python
+import sys
+assert not sys._is_gil_enabled()
+import ultrafast_pycocotools
+assert not sys._is_gil_enabled()
+```
+
+Use separate `COCO`, `COCOeval` and `DetectionMetrics` instances per worker.
+Keep input arrays and their backing storage read-only for the duration of a
+call. Avoid modifying shared annotations or changing global import aliases
+while workers are active. Other native modules, including some builds of the
+reference `pycocotools`, can enable the GIL when imported.
+
+A single evaluation already uses Rayon and releases the GIL during matching.
+Free threading primarily helps independent calls. Benchmark your workload
+before combining Python threads with the shared Rayon pool.
+
 ## Quick start
 
 ```python

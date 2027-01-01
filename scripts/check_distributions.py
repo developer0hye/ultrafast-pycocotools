@@ -17,7 +17,7 @@ def main():
     directory = Path(sys.argv[1])
     version = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
     expected = set(itertools.product(
-        ['cp38', 'cp39', 'cp310', 'cp311', 'cp312', 'cp313', 'cp314', 'cp315'],
+        ['cp38', 'cp39', 'cp310', 'cp311', 'cp312', 'cp313', 'cp314', 'cp315', 'cp315t'],
         ['linux-aarch64', 'linux-x86_64', 'windows-x86_64', 'macos-x86_64', 'macos-arm64'],
     ))
     found = set()
@@ -44,9 +44,11 @@ def main():
                 system = 'macos-arm64'
             else:
                 system = None
-            if system is None or tag.abi != tag.interpreter:
+            # Both CPython 3.15 builds use cp315 as the interpreter tag.
+            # Only the ABI distinguishes the free-threaded wheel.
+            if system is None or tag.interpreter != tag.abi.removesuffix('t'):
                 raise SystemExit(f'Unexpected wheel tag: {tag}')
-            coverage.add((tag.interpreter, system))
+            coverage.add((tag.abi, system))
         if len(coverage) != 1 or found & coverage:
             raise SystemExit(f'Duplicate or ambiguous wheel: {wheel.name}')
         found.update(coverage)
@@ -73,7 +75,7 @@ def main():
         if metadata['Version'] != version or metadata['Name'] != 'ultrafast-pycocotools':
             raise SystemExit('Inconsistent source archive metadata')
         for suffix in ['/Cargo.lock', '/pyproject.toml', '/rust/ufcoco-core/build.rs', '/rust/ufcoco-core/src/lib.rs',
-                       '/rust/ufcoco-py/src/lib.rs', '/python/ultrafast_pycocotools/integrations/rfdetr.py']:
+                       '/rust/ufcoco-py/build.rs', '/rust/ufcoco-py/src/lib.rs', '/python/ultrafast_pycocotools/integrations/rfdetr.py']:
             if not any(p.endswith(suffix) for p in paths):
                 raise SystemExit(f'Source archive is missing {suffix}')
     Path('SHA256SUMS').write_text(''.join(

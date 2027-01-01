@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]
-        python: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+        python: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15', '3.15t']
     defaults:
       run:
         shell: bash
@@ -66,6 +66,9 @@ jobs:
           python -m pip install --only-binary=ultrafast-pycocotools --no-index --no-deps --find-links=dist ultrafast-pycocotools
           python -m pip install "numpy>=1.21" "pytest>=7" "pycocotools==${{ matrix.python == '3.8' && '2.0.7' || '2.0.11' }}"
           python -c "import ultrafast_pycocotools._ufcoco as m; from pathlib import Path; assert Path.cwd() not in Path(m.__file__).resolve().parents; print(m.__file__)"
+      - name: Verify the free-threaded wheel keeps the GIL disabled
+        if: matrix.python == '3.15t'
+        run: python -I -Werror::RuntimeWarning -c "import sys; assert not sys._is_gil_enabled(); import ultrafast_pycocotools; assert not sys._is_gil_enabled()"
       - name: Test the installed wheel against pycocotools
         run: python -m pytest -q --strict-markers --junitxml=wheel-tests.xml
       - name: Retain the tested wheel

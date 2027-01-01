@@ -30,15 +30,17 @@ and a successful `CI` check on the exact commit before allowing publication.
 
 ## Build and verify
 
-The workflow builds **40 CPython wheels**: Python 3.8–3.15 for Linux x86-64/ARM64,
+The workflow builds **45 CPython wheels** covering Python 3.8–3.15 and 3.15t for Linux x86-64/ARM64,
 Windows x86-64, macOS Intel and macOS Apple Silicon. Linux wheels use
-manylinux2014 (glibc 2.17+). Apple Silicon wheels include Python 3.8. Free-threaded CPython and musl wheels
-are not included in this release matrix.
+manylinux2014 (glibc 2.17+). The free-threaded wheels use the
+`cp315-cp315t` tag. The matrix excludes musl wheels.
 
 Every wheel is installed directly from its artifact without rebuilding the
-package and runs the existing pycocotools comparison suite. The separate
+package and runs the existing pycocotools comparison suite. The reference
+extension may enable the GIL. A separate process checks the default GIL state
+and compares concurrent calls to arrays saved by the reference. The separate
 Library CI covers optional LVIS and RF-DETR dependencies. A source archive is
-also rebuilt and tested independently. The final verification checks all 40
+also rebuilt and tested independently. The final verification checks all 45
 wheel tags, package versions, required Python/native files, source archive
 contents and strict PyPI metadata validity, then records SHA-256 checksums.
 

@@ -116,6 +116,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  freethreaded:
+    name: Free-threaded Python 3.15 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.15t'
+      - name: Build and check the native extension without forcing the GIL off
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . "numpy==2.5.5" "pytest==9.0.2" "pycocotools==2.0.11"
+          python -I -Werror::RuntimeWarning -c "import sys; assert not sys._is_gil_enabled(); import ultrafast_pycocotools; assert not sys._is_gil_enabled()"
+      - name: Check concurrent calls in isolation and run the parity suite
+        run: python -m pytest -q --strict-markers
+
   rust:
     name: Rust core
     runs-on: ubuntu-latest
@@ -173,19 +196,21 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [python, rust, msrv, upstream, performance]
+    needs: [python, freethreaded, rust, msrv, upstream, performance]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Require every test job to succeed
         env:
           PYTHON_RESULT: ${{ needs.python.result }}
+          FT_RESULT: ${{ needs.freethreaded.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           MSRV_RESULT: ${{ needs.msrv.result }}
           PERFORMANCE_RESULT: ${{ needs.performance.result }}
           UPSTREAM_RESULT: ${{ needs.upstream.result }}
         run: |
           test "$PYTHON_RESULT" = success
+          test "$FT_RESULT" = success
           test "$RUST_RESULT" = success
           test "$MSRV_RESULT" = success
           test "$PERFORMANCE_RESULT" = success
