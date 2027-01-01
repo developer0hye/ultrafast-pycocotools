@@ -1310,3 +1310,20 @@ pub(crate) fn decode_polygons(raw: &[u8]) -> Option<(Vec<f64>, Vec<u32>)> {
     let mut ends = Vec::new();
     decode_polygons_into(raw, &mut coords, &mut ends).then_some((coords, ends))
 }
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[test]
+fn dispatched_and_baseline_scanners_agree_across_lanes() {
+    let mut raw = format!("[{}0.5]", "123.456, 0.123, 9, ".repeat(16)).into_bytes();
+    raw.extend_from_slice(&[b' '; 64]);
+    for i in 1..=192 {
+        let original = raw[i];
+        for b in [b'0', b'9', b' ', b',', b'.', b'e', b']', 0x80, 0xff] {
+            raw[i] = b;
+            // SAFETY: the baseline variant uses SSE2 on x86-64.
+            let baseline = unsafe { scan_plain_array::<false>(&raw, 0) };
+            assert_eq!(scan_plain_number_array_simd(&raw, 0), baseline);
+        }
+        raw[i] = original;
+    }
+}

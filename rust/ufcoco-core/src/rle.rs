@@ -3431,6 +3431,41 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn dispatched_and_baseline_transitions_cover_unaligned_streams_and_tails() {
+        let bytes: Vec<u8> = (0..1024).map(|i| ((i / 7) ^ (i % 3)) as u8).collect();
+        for offset in 0..32 {
+            for stride in [1, 7, 64, 65, 321] {
+                for tail in 0..64 {
+                    let data = &bytes[offset..offset + stride + 128 + tail];
+                    let expected: Vec<_> = (0..data.len() - stride)
+                        .filter(|&i| data[i] != data[i + stride])
+                        .collect();
+                    let mut baseline = Vec::new();
+                    visit_blocks(
+                        data,
+                        stride,
+                        |i| {
+                            baseline.push(i);
+                            Some(())
+                        },
+                        changed_sse2,
+                    )
+                    .unwrap();
+                    let mut dispatched = Vec::new();
+                    visit_changes(data, stride, |i| {
+                        dispatched.push(i);
+                        Some(())
+                    })
+                    .unwrap();
+                    assert_eq!(baseline, expected);
+                    assert_eq!(dispatched, expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn packed_runs_match_scalar_at_every_byte_pattern_and_tail() {
         let mut buf = Vec::new();
