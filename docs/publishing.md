@@ -60,7 +60,7 @@ the tested wheels from the run's `distribution-*` artifacts and install with:
 
 ```bash
 python -m pip install --only-binary=ultrafast-pycocotools \
-  --find-links=dist ultrafast-pycocotools==0.1.20
+  --find-links=dist ultrafast-pycocotools==0.1.21
 ```
 
 Installing a compatible wheel requires no Rust compiler. Installing the source
@@ -77,12 +77,12 @@ After the build and Library CI pass, and the PyPI publisher is configured:
 3. Create and push `v<version>` at the tested commit on main.
 4. Explicitly run the release workflow on that tag with `publish=true`.
 
-For example, for version 0.1.20:
+For example, for version 0.1.21:
 
 ```bash
-git tag v0.1.20
-git push origin v0.1.20
-gh workflow run release.yml --ref v0.1.20 -f publish=true
+git tag v0.1.21
+git push origin v0.1.21
+gh workflow run release.yml --ref v0.1.21 -f publish=true
 ```
 
 The upload job publishes the exact artifacts that passed the build/test jobs in
@@ -91,7 +91,7 @@ not allow overwriting a released distribution: fixes require a new version.
 After publication, verify installation from PyPI in a fresh environment:
 
 ```bash
-python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.20
+python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.21
 python -c "import importlib.metadata as m; import ultrafast_pycocotools._ufcoco; print(m.version('ultrafast-pycocotools'))"
 ```
 
@@ -113,8 +113,8 @@ Create it right after the upload succeeds, on the same tag:
 3. Create it, attaching both files:
 
    ```bash
-   gh release create v0.1.20 --verify-tag --latest \
-     -t "v0.1.20: <one-line summary>" --notes-file notes.md \
+   gh release create v0.1.21 --verify-tag --latest \
+     -t "v0.1.21: <one-line summary>" --notes-file notes.md \
      SHA256SUMS pypi-verification.json
    ```
 
@@ -229,3 +229,9 @@ to pycocotools 2.0.11. See
 [paired comparison with 0.1.19](benchmarks/v0120-optimizations.md). Those
 timings were measured from paired source builds before the version bump, not
 from the PyPI wheels.
+
+Version 0.1.21 adds free-threaded CPython 3.15t wheels on all five release
+platforms. Concurrent tests keep the reference extension in a separate process,
+check GIL state on import and after use, and compare full evaluation arrays.
+See [#47](https://github.com/developer0hye/ultrafast-pycocotools/pull/47) and
+[the independent-call benchmarks](benchmarks/free-threading.md).

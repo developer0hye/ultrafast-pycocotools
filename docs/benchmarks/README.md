@@ -12,7 +12,7 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
-## Free-threaded Python
+## 0.1.21 and free-threaded Python
 
 - [CPython 3.15 and 3.15t](free-threading.md) compares independent evaluations,
   detector batches and mask encoding with one, two and four Python threads.
