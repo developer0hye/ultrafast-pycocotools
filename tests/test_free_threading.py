@@ -25,6 +25,7 @@ def test_parallel_calls(tmp_path, real_coco, synthetic_kp):
 
 
 def exercise(manifest):
+    import gc
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -33,6 +34,7 @@ def exercise(manifest):
         assert not sys._is_gil_enabled()
     import numpy as np
     from ultrafast_pycocotools import COCO, COCOeval, mask
+    from ultrafast_pycocotools._ufcoco import Evaluator
     from ultrafast_pycocotools.metrics import detection_metrics
     if free_threaded:
         assert not sys._is_gil_enabled()
@@ -51,12 +53,42 @@ def exercise(manifest):
     scores = np.array([0.9], dtype=np.float64)
     for array in (masks, boxes, scores, labels):
         array.setflags(write=False)
+    layouts = (masks, np.asfortranarray(masks), np.ascontiguousarray(masks),
+               np.broadcast_to(masks[:, :, :1], masks.shape))
+    for view in layouts:
+        view.setflags(write=False)
+    expected_rle = mask.encode(layouts[1])
+    repeated_rle = [expected_rle[0]] * masks.shape[2]
+
+    # Fill the rasteriser queue, then raise in the reader after four complete
+    # 4096-record chunks. All workers share these immutable input objects.
+    ann = dict(id=1, image_id=1, category_id=1, area=4., iscrowd=0,
+               bbox=[0., 0., 2., 2.], segmentation=[[0., 0., 2., 0., 2., 2., 0., 2.]])
+    invalid = [ann] * (4 * 4096) + [dict(ann, segmentation={})]
+    args = ([], {1: (4, 4)}, [1], [1], [.5], [0., 1.], [1, 10, 100],
+            [[0., 1e10]], True, "segm", [])
     start = Barrier(4, timeout=30)
 
     def run(worker):
         start.wait()
-        for _ in range(3):
-            np.testing.assert_array_equal(mask.decode(mask.encode(masks)), masks)
+        try:
+            Evaluator(invalid, *args)
+        except ValueError as exc:
+            assert "missing 'counts'" in str(exc)
+        else:
+            raise AssertionError("invalid segmentation was accepted")
+        # Force interpreter synchronization while peers may be draining
+        # their queues. A new evaluator must still be usable after failure.
+        gc.collect()
+        Evaluator([ann], *args)
+        start.wait()
+        for i in range(len(layouts)):
+            view = layouts[(i + worker) % len(layouts)]
+            encoded = mask.encode(view)
+            assert encoded == (repeated_rle if view is layouts[-1] else expected_rle)
+            np.testing.assert_array_equal(mask.decode(encoded), view)
+            if free_threaded:
+                assert not sys._is_gil_enabled()
             result = detection_metrics([dict(boxes=boxes, scores=scores, labels=labels)],
                                        [dict(boxes=boxes, labels=labels)])
             assert result["micro"]["f1"] == 1.0

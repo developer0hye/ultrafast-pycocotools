@@ -64,7 +64,10 @@ sha256sum tests/data/coco_subset_{gt,dt}.json
 precision, recall, scores and stats from pycocotools 2.0.11 in the parent
 process. A clean child compares their bytes from four workers on the real
 bbox and segmentation subset and a seeded synthetic keypoint dataset.
-It also checks shared read-only arrays and reversed masks. Keeping the
+It also checks shared read-only batch inputs and Fortran, C, reversed and
+broadcast mask views. Each worker raises a segmentation error after four
+complete rasteriser chunks, triggers garbage collection and verifies that
+a fresh evaluator still works. Keeping the
 reference in a separate process matters because its native module can
 enable the GIL during import. The child checks the GIL state before import,
 after import and after evaluation.
