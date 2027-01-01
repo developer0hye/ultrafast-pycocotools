@@ -7,8 +7,8 @@
 //!   the GIL can be released for the whole evaluation;
 //! * reproducing the `pycocotools.mask` surface exactly (see `mask.rs`).
 //!
-//! Segmentation conversion is chunked: raw polygons/RLE strings are read under
-//! the GIL a chunk at a time and rasterised without it, so peak memory is
+//! Segmentation conversion is chunked: raw polygons/RLE strings are read from
+//! Python a chunk at a time and rasterised in Rust, so peak memory is
 //! "one chunk of raw geometry + the finished RLEs" rather than "every polygon
 //! in the dataset + every RLE".
 
@@ -524,7 +524,7 @@ fn rasterise_chunks(
 
 /// Read both annotation sets, rasterising behind a single worker.
 ///
-/// Reading annotations out of Python needs the GIL; rasterising them does not.
+/// Reading annotations requires an attached Python thread. Rasterising them does not.
 /// So one worker thread takes finished chunks and rasterises them across the
 /// rayon pool while this thread keeps reading, and total time becomes
 /// max(read, rasterise) instead of their sum.
@@ -607,13 +607,16 @@ fn extract_both(
                 false,
             )
         });
-        if outcome.is_ok() && !raw_chunk.is_empty() {
-            let _ = tx_raw.send(raw_chunk);
-        }
-        // Closing the channel is what lets the worker finish; it must
-        // happen on the error path too.
-        drop(tx_raw);
-        let mut built = worker.join().expect("mask worker panicked");
+        // Don't block interpreter synchronization while waiting for the
+        // rasteriser. Close the channel even when extraction raised.
+        let flush = outcome.is_ok() && !raw_chunk.is_empty();
+        let mut built = py.detach(move || {
+            if flush {
+                let _ = tx_raw.send(raw_chunk);
+            }
+            drop(tx_raw);
+            worker.join().expect("mask worker panicked")
+        });
         outcome?;
         let dt_masks = built.split_off(gt_mask_count.min(built.masks.len()));
         Ok((built, dt_masks))
@@ -630,7 +633,7 @@ fn extract_both(
 /// `read` and `rasterise` overlap by design, so they do not sum to the total.
 /// `read_blocked` is the part of `read` spent waiting for the rasteriser to
 /// catch up: if it is large the rasteriser is the bottleneck, if it is ~0 the
-/// GIL-bound reading is.
+/// annotation reader is.
 #[derive(Default)]
 struct ExtractTimings {
     gt_read_ns: AtomicU64,
@@ -639,7 +642,7 @@ struct ExtractTimings {
     rasterise_ns: AtomicU64,
 }
 
-/// The GIL-bound half of extraction: scalar fields straight into `inst`, raw
+/// The Python half of extraction: scalar fields straight into `inst`, raw
 /// geometry batched out to the rasteriser.
 #[allow(clippy::too_many_arguments)]
 fn read_annotations(
@@ -783,7 +786,7 @@ fn read_annotations(
             // backpressure that bounds raw-geometry memory.
             let chunk = std::mem::replace(raw_chunk, Vec::with_capacity(CHUNK));
             let t_block = Instant::now();
-            let sent = tx_raw.send(chunk);
+            let sent = anns.py().detach(|| tx_raw.send(chunk));
             timings
                 .read_blocked_ns
                 .fetch_add(t_block.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1431,9 +1434,10 @@ fn append_index(
     Ok(())
 }
 
-// Python object extraction and blocking rasterizer joins have not been audited
-// for free-threaded execution. Require the GIL until that audit is complete.
-#[pymodule(gil_used = true)]
+// Each evaluator owns its state. Python objects stay on the calling thread,
+// and rasteriser workers receive only owned Rust geometry. Callers must not
+// mutate shared inputs or use the same mutable evaluator concurrently.
+#[pymodule(gil_used = false)]
 fn _ufcoco(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Evaluator>()?;
     m.add("OUTCOME_IGNORED", ufcoco_core::IGNORED)?;

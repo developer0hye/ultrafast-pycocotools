@@ -19,7 +19,7 @@ multithreaded Rust core (Rayon), exposed to Python through PyO3.
   lowest of all four evaluators on every task.
 - **Drop-in.** The same `COCO` / `COCOeval` API for `bbox`, `segm` and
   `keypoints`, plus the LVIS federated protocol. Prebuilt wheels for Linux,
-  macOS and Windows (CPython 3.8–3.15).
+  macOS and Windows (CPython 3.8–3.15 and 3.15t).
 - **Per-batch precision, recall and F1.** Scored from the same matching as
   AP, per batch or accumulated over a validation loop: **0.26 ms** for a
   16-image batch and **0.09 s** for all of COCO val2017, **52–780× and 27–580×
@@ -44,6 +44,29 @@ pip install ultrafast-pycocotools
 Prebuilt wheels need no Rust compiler; NumPy is installed as a dependency.
 Other platforms build from source with a stable [Rust toolchain](https://rustup.rs/):
 `pip install git+https://github.com/developer0hye/ultrafast-pycocotools`.
+
+### Free-threaded Python
+
+Version 0.1.21 adds CPython 3.15t wheels. In a fresh 3.15t environment,
+install with `python -m pip install "ultrafast-pycocotools>=0.1.21"` and run this check
+without setting `PYTHON_GIL` or `-X gil`.
+
+```python
+import sys
+assert not sys._is_gil_enabled()
+import ultrafast_pycocotools
+assert not sys._is_gil_enabled()
+```
+
+Use separate `COCO`, `COCOeval` and `DetectionMetrics` instances per worker.
+Keep input arrays and their backing storage read-only for the duration of a
+call. Avoid modifying shared annotations or changing global import aliases
+while workers are active. Other native modules, including some builds of the
+reference `pycocotools`, can enable the GIL when imported.
+
+A single evaluation already uses Rayon and releases the GIL during matching.
+See [measurements for independent calls](docs/benchmarks/free-threading.md). Benchmark your workload
+before combining Python threads with the shared Rayon pool.
 
 ## Quick start
 

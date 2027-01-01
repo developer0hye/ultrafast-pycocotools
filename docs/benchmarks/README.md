@@ -12,6 +12,11 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
+## 0.1.21 and free-threaded Python
+
+- [CPython 3.15 and 3.15t](free-threading.md) compares independent evaluations,
+  detector batches and mask encoding with one, two and four Python threads.
+
 ## 0.1.20 compared with 0.1.19
 
 - [Boundary, keypoint, RLE, score-ordered matching and compact LVIS optimizations](v0120-optimizations.md) compares 0.1.20 against 0.1.19 across real COCO val2017, boundary and LVIS CI runs (`ubuntu-latest` x86-64 and `macos-latest` arm64) plus local Apple M2 release-wheel measurements (including full 5,000-image `boundary`).

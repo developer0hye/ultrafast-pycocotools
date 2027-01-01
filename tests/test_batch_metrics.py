@@ -451,3 +451,19 @@ def test_option_errors():
     with pytest.raises(ValueError, match="differ in size"):
         DetectionMetrics(iou_type="segm").update(
             [{"masks": np.ones((1, 5, 5), bool), "scores": [0.5], "labels": [1]}], [masks])
+
+
+def test_misaligned_batch_buffers():
+    def misaligned(values, dtype):
+        src = np.array(values, dtype=dtype)
+        dst = np.ndarray(src.shape, src.dtype, buffer=bytearray(src.nbytes + 1), offset=1)
+        dst[...] = src
+        assert not dst.flags.aligned
+        return dst
+
+    boxes = misaligned([[1, 2, 5, 6]], np.float32)
+    labels = misaligned([7], np.int64)
+    scores = misaligned([0.9], np.float64)
+    result = DetectionMetrics().update([dict(boxes=boxes, scores=scores, labels=labels)],
+                                       [dict(boxes=boxes, labels=labels)])
+    assert result["micro"]["f1"] == 1.0
