@@ -12,6 +12,10 @@ results from different reports should not be combined into one comparison.
   segmentation and pose predictions. This is the source of the README table.
   The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
 
+## Evaluation after 0.1.21
+
+- [Mask input layouts, detection, segmentation and pose](evaluation-021.md) compares paired source builds on CPython 3.12 and 3.15t, including full COCO val2017 results and 256 real object masks.
+
 ## 0.1.21 and free-threaded Python
 
 - [CPython 3.15 and 3.15t](free-threading.md) compares independent evaluations,

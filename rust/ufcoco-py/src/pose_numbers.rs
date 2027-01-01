@@ -98,6 +98,32 @@ fn parse_k_digits(w: u64, k: usize) -> u64 {
     parse_8_digits(padded)
 }
 
+/// Recognize a nonnegative plain decimal with at most six digits and a
+/// delimiter in the same eight-byte word. Remove the point before converting
+/// the digits. Both integers in the division are exactly representable.
+#[inline(always)]
+pub(crate) fn short_decimal(raw: &[u8], p: usize) -> Option<(f64, usize)> {
+    let word = u64::from_le_bytes(raw.get(p..p + 8)?.try_into().unwrap());
+    let before = count_leading_digits(word);
+    if before == 0
+        || before > 5
+        || (before > 1 && word as u8 == b'0')
+        || (word >> (before * 8)) as u8 != b'.'
+    {
+        return None;
+    }
+    let low = (1u64 << (before * 8)) - 1;
+    let packed = (word & low) | ((word >> 8) & !low);
+    let n = count_leading_digits(packed);
+    if n <= before || n > 6 || !matches!((packed >> (8 * n)) as u8, b',' | b']' | b'}') {
+        return None;
+    }
+    Some((
+        parse_k_digits(packed, n) as f64 / POW10[n - before],
+        p + n + 1,
+    ))
+}
+
 /// Exact Eisel-Lemire conversion of `mantissa * 10^(-frac_digits)` for
 /// `1 <= mantissa < 10^19` and `1 <= frac_digits <= 22`.
 ///
@@ -765,6 +791,38 @@ unsafe fn extract_number_array_masks(ptr: *const u8) -> (u16, u16, u16, u16, u16
     )
 }
 
+/// Same unsigned digit test and bit numbering as the SSE2 scanner. Process
+/// the two halves independently, then reuse the common JSON state machine.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn plain_masks_avx2(ptr: *const u8) -> Option<(u64, u64, u64, u64)> {
+    use std::arch::x86_64::*;
+    let mut bits = [0u64; 4];
+    for i in 0..2 {
+        let v = _mm256_loadu_si256(ptr.add(32 * i).cast());
+        let shifted = _mm256_sub_epi8(v, _mm256_set1_epi8(b'0'.wrapping_add(128) as i8));
+        let digit = _mm256_cmpgt_epi8(_mm256_set1_epi8(-118), shifted);
+        let dot = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b'.' as i8));
+        let comma = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b',' as i8));
+        let space = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b' ' as i8));
+        let zero = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(b'0' as i8));
+        let ok = _mm256_or_si256(_mm256_or_si256(digit, dot), _mm256_or_si256(comma, space));
+        if _mm256_movemask_epi8(ok) != -1 {
+            return None;
+        }
+        for (slot, mask) in bits.iter_mut().zip([dot, comma, space, zero]) {
+            *slot |= (_mm256_movemask_epi8(mask) as u32 as u64) << (i * 32);
+        }
+    }
+    Some((bits[0], bits[1], bits[2], bits[3]))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,popcnt")]
+unsafe fn scan_avx2(raw: &[u8], start: usize) -> Option<(usize, u16)> {
+    scan_plain_array::<true>(raw, start)
+}
+
 /// 64-byte/16-byte SIMD RFC 8259 validator for flat JSON arrays of non-negative
 /// plain decimals `[n0, n1, ...]` separated by `,` or `, `.
 ///
@@ -780,6 +838,22 @@ unsafe fn extract_number_array_masks(ptr: *const u8) -> (u16, u16, u16, u16, u16
 ))]
 #[inline]
 pub(crate) fn scan_plain_number_array_simd(raw: &[u8], start: usize) -> Option<(usize, u16)> {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("popcnt") {
+        // SAFETY: both target features were checked above.
+        return unsafe { scan_avx2(raw, start) };
+    }
+    // SAFETY: the narrow variant uses only baseline instructions.
+    unsafe { scan_plain_array::<false>(raw, start) }
+}
+
+#[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little"),
+    target_arch = "x86_64"
+))]
+#[inline(always)]
+// SAFETY: WIDE requires AVX2 on x86-64.
+unsafe fn scan_plain_array<const WIDE: bool>(raw: &[u8], start: usize) -> Option<(usize, u16)> {
     const MASK65: u128 = (1u128 << 65) - 1;
     let len = raw.len();
     let mut p = start + 1;
@@ -803,8 +877,19 @@ pub(crate) fn scan_plain_number_array_simd(raw: &[u8], start: usize) -> Option<(
     // 16-byte tail loop below.
     while p + 64 <= len {
         // SAFETY: `p + 64 <= raw.len()`, so 64 bytes starting at `p` are valid.
-        let Some((dot, comma, space, zero)) = (unsafe { extract_64_plain_masks(raw.as_ptr().add(p)) })
-        else {
+        let masks = unsafe {
+            let ptr = raw.as_ptr().add(p);
+            #[cfg(target_arch = "x86_64")]
+            if WIDE {
+                // Only the AVX2 entry point instantiates the wide scanner.
+                plain_masks_avx2(ptr)
+            } else {
+                extract_64_plain_masks(ptr)
+            }
+            #[cfg(target_arch = "aarch64")]
+            extract_64_plain_masks(ptr)
+        };
+        let Some((dot, comma, space, zero)) = masks else {
             break;
         };
         let digit = !(dot | comma | space);
@@ -1175,7 +1260,8 @@ pub(crate) fn decode_polygons_into(
                 if p >= len {
                     return false;
                 }
-                let (val, next) = match scan_clinger_at(inner, p) {
+                let fast = short_decimal(inner, p).or_else(|| scan_clinger_at(inner, p));
+                let (val, next) = match fast {
                     Some(v) => v,
                     None => match parse_coord_slow(inner, p, true) {
                         Some(v) => v,
@@ -1223,4 +1309,21 @@ pub(crate) fn decode_polygons(raw: &[u8]) -> Option<(Vec<f64>, Vec<u32>)> {
     let mut coords = Vec::new();
     let mut ends = Vec::new();
     decode_polygons_into(raw, &mut coords, &mut ends).then_some((coords, ends))
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[test]
+fn dispatched_and_baseline_scanners_agree_across_lanes() {
+    let mut raw = format!("[{}0.5]", "123.456, 0.123, 9, ".repeat(16)).into_bytes();
+    raw.extend_from_slice(&[b' '; 64]);
+    for i in 1..=192 {
+        let original = raw[i];
+        for b in [b'0', b'9', b' ', b',', b'.', b'e', b']', 0x80, 0xff] {
+            raw[i] = b;
+            // SAFETY: the baseline variant uses SSE2 on x86-64.
+            let baseline = unsafe { scan_plain_array::<false>(&raw, 0) };
+            assert_eq!(scan_plain_number_array_simd(&raw, 0), baseline);
+        }
+        raw[i] = original;
+    }
 }

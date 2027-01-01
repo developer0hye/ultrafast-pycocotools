@@ -575,3 +575,23 @@ fn simd_plain_number_array_scanner_matches_rfc8259_at_all_alignments() {
         assert_eq!(xy[1].to_bits(), exp[1].to_bits(), "pose corpus y {tok_y}");
     }
 }
+
+#[test]
+fn short_decimals_require_complete_json_tokens() {
+    for n in 0..10000 {
+        for token in [format!("0.{n:04}"), format!("{}.{}", n / 100, n % 100)] {
+            for end in [',', ']', '}'] {
+                let input = format!("!{token}{end}    ");
+                let (actual, next) = pose_numbers::short_decimal(input.as_bytes(), 1).unwrap();
+                assert_eq!(actual.to_bits(), token.parse::<f64>().unwrap().to_bits());
+                assert_eq!(next, token.len() + 1);
+            }
+        }
+    }
+    for bad in [
+        "01.23,", "1.,", ".3,", "1.2e2,", "1.2.,", "1.2a,", "1.2 ", "-0.0,",
+    ] {
+        let raw = format!("{bad}        ");
+        assert!(pose_numbers::short_decimal(raw.as_bytes(), 0).is_none());
+    }
+}
