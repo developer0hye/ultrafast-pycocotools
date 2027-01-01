@@ -624,6 +624,24 @@ fn scan_rle_string_swar(raw: &[u8], quote_pos: usize) -> Option<(usize, usize, b
     const QUOTE_SPLAT: u64 = (b'"' as u64) * LO;
     const BS_SPLAT: u64 = (b'\\' as u64) * LO;
     while i < len {
+        #[cfg(target_arch = "x86_64")]
+        while i + 16 <= len {
+            // SAFETY: x86-64 includes SSE2 and the 16-byte load is in bounds.
+            // The signed comparison also catches every non-ASCII byte.
+            let special = unsafe {
+                use std::arch::x86_64::*;
+                let v = _mm_loadu_si128(raw.as_ptr().add(i).cast());
+                let invalid = _mm_cmplt_epi8(v, _mm_set1_epi8(32));
+                let quote = _mm_cmpeq_epi8(v, _mm_set1_epi8(b'"' as i8));
+                let slash = _mm_cmpeq_epi8(v, _mm_set1_epi8(b'\\' as i8));
+                _mm_movemask_epi8(_mm_or_si128(invalid, _mm_or_si128(quote, slash)))
+            };
+            if special != 0 {
+                i += special.trailing_zeros() as usize;
+                break;
+            }
+            i += 16;
+        }
         while i + 8 <= len {
             let w = u64::from_ne_bytes(raw[i..i + 8].try_into().unwrap());
             let ctrl_or_non_ascii = (w | w.wrapping_sub(SPACE_SPLAT)) & HI;
@@ -1001,6 +1019,39 @@ fn skip_simple_unknown_value(raw: &[u8], p: usize) -> Option<usize> {
     }
 }
 
+/// Common output of json.dump on detector records. Compare complete byte
+/// strings so no key, colon, separator, or closing bracket goes unchecked.
+/// Any other order, whitespace or value falls back to the full parser.
+#[inline]
+fn prediction_prefix(raw: &[u8], start: usize) -> Option<([f64; 4], i64, i64, f64, usize)> {
+    #[inline(always)]
+    fn literal(raw: &[u8], pos: usize, expected: &[u8]) -> Option<usize> {
+        raw.get(pos..)?
+            .starts_with(expected)
+            .then_some(pos + expected.len())
+    }
+    let p = literal(raw, start, b"{\"image_id\": ")?;
+    let (image, mut p) = parse_i64_fast(raw, p)?;
+    if let Some(next) = literal(raw, p, b", \"file_name\": ") {
+        p = skip_simple_unknown_value(raw, next)?;
+    }
+    let p = literal(raw, p, b", \"category_id\": ")?;
+    let (category, p) = parse_i64_fast(raw, p)?;
+    let mut p = literal(raw, p, b", \"bbox\": [")?;
+    let mut bbox = [0.; 4];
+    for (i, slot) in bbox.iter_mut().enumerate() {
+        if i != 0 {
+            p = literal(raw, p, b", ")?;
+        }
+        (*slot, p) = super::pose_numbers::short_decimal(raw, p)
+            .or_else(|| parse_record_f64(raw, p, true))?;
+    }
+    let p = literal(raw, p, b"], \"score\": ")?;
+    let (score, p) =
+        super::pose_numbers::short_decimal(raw, p).or_else(|| parse_record_f64(raw, p, false))?;
+    Some((bbox, image, category, score, p))
+}
+
 /// Fast, strict, allocation-free parser for one standard COCO annotation or
 /// result object at `raw[start..]`.
 ///
@@ -1048,6 +1099,26 @@ fn parse_record_fast(
         pose_count: NO_SPAN,
         pose_verified_count: 0,
     };
+
+    if results {
+        if let Some((bbox, image, category, score, end)) = prediction_prefix(raw, start) {
+            rec.image_id = image;
+            rec.category_id = category;
+            rec.score = score;
+            rec.bbox = bbox;
+            seen = F_IMAGE | F_CAT | F_BBOX | F_SCORE;
+            match raw.get(end)? {
+                b'}' => return Some((rec, end + 1)),
+                b',' => {
+                    p = skip_whitespace(raw, end + 1);
+                    if raw.get(p) == Some(&b'}') {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
 
     loop {
         if raw.get(p) == Some(&b'}') {
