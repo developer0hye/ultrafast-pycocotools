@@ -912,3 +912,24 @@ def test_fast_compact_loader_parallel_gt_and_dt_and_damaged_gt(tmp_path):
         else:
             with pytest.raises((ValueError, json.JSONDecodeError)):
                 ufc.COCO(p, verbose=False)
+
+
+@pytest.mark.parametrize('count', [4095, 4096, 4097])
+def test_rasteriser_chunk_boundary_preserves_order_and_scores(tmp_path, count):
+    """One GT plus DTs spanning the caller/worker cutover. The last DT wins."""
+    gp, dp, data, _ = write_inputs(tmp_path)
+    data['annotations'] = data['annotations'][:1]
+    data['annotations'][0]['segmentation'] = [[2, 3, 2, 17, 14, 17, 14, 3]]
+    gp.write_text(json.dumps(data))
+    dets = [dict(image_id=2, file_name='2.jpg', category_id=1,
+                 bbox=[70.25, 81.75, 2.125, 1.5], score=0.12345)
+            for _ in range(count - 2)]
+    dets.append(dict(image_id=2, file_name='2.jpg', category_id=1,
+                     bbox=[2.0, 3.0, 12.0, 14.0], score=0.91234))
+    dp.write_text(json.dumps(dets))
+    ref = run_reference(gp, dp, 'segm')
+    for source, results in [(data, dets), (str(gp), str(dp))]:
+        gt = ufc.COCO(source, verbose=False)
+        ev = ufc.COCOeval(gt, gt.loadRes(results), 'segm', print_function=lambda *_: None)
+        ev.run()
+        assert_bit_identical(ref, ev, f'{count} records')
