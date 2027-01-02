@@ -10,6 +10,7 @@ hosts, interpreter builds, inputs and timing boundaries can change the results.
 | --- | --- |
 | How does the released 0.1.21 wheel compare with pycocotools, faster-coco-eval and hotcoco? | [Full COCO val2017 on an Intel Core i5-10400](i5-10400-v0121.md) and [batch metrics](i5-10400-v0121.md#batch-metrics) |
 | Can independent Python calls run with the GIL disabled? | [Standard 3.15 and free-threaded 3.15t](free-threading.md) |
+| How much memory does keypoint evaluation use after 0.1.22? | [Streaming keypoint results and hotcoco comparison](keypoint-memory.md) |
 | What changed in 0.1.22? | [Mask encoding, detection, segmentation and pose](evaluation-021.md) |
 
 The earlier four-wheel comparisons for [0.1.12](i5-10400-v0112.md) and

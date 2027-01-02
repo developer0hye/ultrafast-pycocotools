@@ -13,6 +13,8 @@ use std::time::Instant;
 use ufcoco_core::eval::{GeomStore, Instances, IouType, MaskRef};
 use ufcoco_core::rle;
 
+mod packed_pose;
+
 use super::{ExtractTimings, GroupSet, IdMap, RawSegm, SlotMap, CHUNK};
 
 #[derive(Deserialize)]
@@ -179,6 +181,8 @@ struct PoseRanges {
     /// array of this many finite plain-decimal numbers (each `<= 255` bytes,
     /// no exponent), so discarded pose detections need not rescan the span.
     verified_plain_count: u16,
+    /// Packed snapshot block, unused for ordinary JSON spans.
+    block: u16,
 }
 
 const NO_SPAN: (u32, u32) = (u32::MAX, 0);
@@ -189,6 +193,7 @@ impl Default for PoseRanges {
             points: NO_SPAN,
             count: NO_SPAN,
             verified_plain_count: 0,
+            block: 0,
         }
     }
 }
@@ -357,6 +362,7 @@ impl ColumnBuilder {
                 points: span(record.keypoints),
                 count: span(record.num_keypoints),
                 verified_plain_count: 0,
+                block: 0,
             });
         } else if !self.pose.is_empty() {
             self.pose.push(PoseRanges::default());
@@ -421,6 +427,7 @@ impl ColumnBuilder {
                 points: record.pose_points,
                 count: record.pose_count,
                 verified_plain_count: record.pose_verified_count,
+                block: 0,
             });
         } else if !self.pose.is_empty() {
             self.pose.push(PoseRanges::default());
@@ -1787,6 +1794,8 @@ pub struct CompactBbox {
     // Keep an owned snapshot: changing or deleting the input file cannot change later API reads.
     // Shared with evaluators that decode masks from it lazily.
     raw: Arc<Vec<u8>>,
+    // Large pose-only results use this owned snapshot in place of `raw`.
+    packed: Option<packed_pose::Points>,
     rows: Vec<Row>,
     wide: WideIds,
     ground_truth: Option<Vec<GroundTruth>>,
@@ -2115,6 +2124,20 @@ impl CompactBbox {
         out
     }
 
+    fn pose_json<'a>(&'a self, ranges: &PoseRanges, scratch: &'a mut Vec<u8>) -> &'a [u8] {
+        match &self.packed {
+            Some(points) => points.unpack(ranges, scratch),
+            None => &self.raw[ranges.points().unwrap()],
+        }
+    }
+
+    fn annotation_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
+        match &self.packed {
+            Some(points) => points.headers(&self.pose).into(),
+            None => self.raw.as_slice().into(),
+        }
+    }
+
     /// Decode independent DT coordinate spans straight into disjoint final slices.
     /// The scalar rows and stable cap selection remain unchanged.
     fn parallel_pose_detections(
@@ -2139,8 +2162,9 @@ impl CompactBbox {
         let mut joints = 0;
         let mut scratch = Vec::new();
         let mut visible = Vec::new();
-        let range = self.pose[rows[0]].points().unwrap();
-        let mut de = serde_json::Deserializer::from_slice(&self.raw[range.clone()]);
+        let mut bytes = Vec::new();
+        let mut de =
+            serde_json::Deserializer::from_slice(self.pose_json(&self.pose[rows[0]], &mut bytes));
         KeypointCoordinates::<false> {
             data: &mut scratch,
             visible: &mut visible,
@@ -2181,12 +2205,14 @@ impl CompactBbox {
             }
         }
         data.resize(retained.len() * joints * 2, 0.0);
-        let parse = |index: usize, destination: &mut [f64]| -> Result<(), serde_json::Error> {
+        let parse = |bytes: &mut Vec<u8>,
+                     index: usize,
+                     destination: &mut [f64]|
+         -> Result<(), serde_json::Error> {
             let ranges = &self.pose[index];
             let verified = ranges.verified_plain_count as usize == joints * 3;
             if !(destination.is_empty() && verified) {
-                let range = ranges.points().unwrap();
-                let raw = &self.raw[range.clone()];
+                let raw = self.pose_json(ranges, bytes);
                 let ok = if verified && !destination.is_empty() {
                     super::pose_numbers::decode_verified_plain(raw, destination, joints)
                 } else {
@@ -2211,12 +2237,14 @@ impl CompactBbox {
             || {
                 data.par_chunks_mut(joints * 2)
                     .zip(retained.par_iter())
-                    .try_for_each(|(destination, &index)| parse(index, destination))
+                    .try_for_each_init(Vec::new, |bytes, (destination, &index)| {
+                        parse(bytes, index, destination)
+                    })
             },
             || {
                 discarded
                     .par_iter()
-                    .try_for_each(|&index| parse(index, &mut []))
+                    .try_for_each_init(Vec::new, |bytes, &index| parse(bytes, index, &mut []))
             },
         );
         written
@@ -2245,8 +2273,9 @@ impl CompactBbox {
         let mut joints = 0;
         let mut scratch = Vec::new();
         let mut vis_scratch = Vec::new();
-        let range = self.pose[rows[0]].points().unwrap();
-        let mut de = serde_json::Deserializer::from_slice(&self.raw[range.clone()]);
+        let mut bytes = Vec::new();
+        let mut de =
+            serde_json::Deserializer::from_slice(self.pose_json(&self.pose[rows[0]], &mut bytes));
         KeypointCoordinates::<false> {
             data: &mut scratch,
             visible: &mut vis_scratch,
@@ -2279,8 +2308,8 @@ impl CompactBbox {
                          ig: &mut bool|
          -> Result<(), serde_json::Error> {
             let ranges = &self.pose[index];
-            let range = ranges.points().unwrap();
-            let raw = &self.raw[range.clone()];
+            let mut bytes = Vec::new();
+            let raw = self.pose_json(ranges, &mut bytes);
             if !super::pose_numbers::decode_gt(raw, xy_dst, vis_dst, joints) {
                 let mut row_xy = Vec::with_capacity(joints * 2);
                 let mut row_vis = Vec::with_capacity(joints);
@@ -2390,8 +2419,10 @@ impl CompactBbox {
                 offsets.push(if retain { data.len() } else { usize::MAX });
             }
             let ranges = self.pose.get(index);
-            if let Some(range) = ranges.and_then(|r| r.points()) {
-                let mut de = serde_json::Deserializer::from_slice(&self.raw[range.clone()]);
+            if let Some(points) = ranges.filter(|r| r.points().is_some()) {
+                let mut bytes = Vec::new();
+                let mut de =
+                    serde_json::Deserializer::from_slice(self.pose_json(points, &mut bytes));
                 let parsed = if retain {
                     KeypointCoordinates::<true> {
                         data,
@@ -3173,7 +3204,9 @@ impl CompactBbox {
     ) -> PyResult<Option<CompactBbox>> {
         // Filtering reorders/subsets rows relative to `self.raw`, so mask
         // extraction requires per-row `segm` spans (absent on >= 4 GiB files).
-        if !self.results || self.from_array || self.segm.is_none() {
+        // Packed headers require file order. Use lvis_annotations to select
+        // those rows and restore their original keypoints and IDs.
+        if !self.results || self.from_array || self.segm.is_none() || self.packed.is_some() {
             return Ok(None);
         }
         if neg_by_image.len() != image_ids.len() {
@@ -3309,6 +3342,7 @@ impl CompactBbox {
             let orig_ids: Vec<i64> = selected.iter().map(|&i| i as i64 + 1).collect();
             CompactBbox {
                 raw: Arc::clone(&self.raw),
+                packed: None,
                 rows,
                 wide,
                 ground_truth: None,
@@ -3375,11 +3409,15 @@ impl CompactBbox {
                 .take(selected.len())
                 .collect(),
         };
-        let mut de = serde_json::Deserializer::from_slice(&self.raw);
+        let headers = self.annotation_bytes();
+        let mut de = serde_json::Deserializer::from_slice(&headers);
         de.deserialize_seq(&mut visitor)
             .and_then(|()| de.end())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let annotations = PyList::new(py, visitor.records.into_iter().map(Option::unwrap))?;
+        if let Some(points) = &self.packed {
+            points.restore(&self.pose, py, &annotations, selected.iter().copied())?;
+        }
         super::prepare_bbox_results(py, &annotations)?;
         for (ann, index) in annotations.iter().zip(selected) {
             // loadRes assigns IDs before filtering, not within the subset.
@@ -3394,14 +3432,18 @@ impl CompactBbox {
                 "array-backed results are materialized from array_rows()",
             ));
         }
-        let value = super::json::parse_bytes(py, &self.raw)?;
+        let value = super::json::parse_bytes(py, &self.annotation_bytes())?;
         let annotations = if self.results {
             value.bind(py).clone()
         } else {
             value.bind(py).get_item("annotations")?
         };
         if self.results {
-            super::prepare_bbox_results(py, annotations.cast::<PyList>()?)?;
+            let records = annotations.cast::<PyList>()?;
+            if let Some(points) = &self.packed {
+                points.restore(&self.pose, py, records, 0..self.rows.len())?;
+            }
+            super::prepare_bbox_results(py, records)?;
         }
         Ok(annotations.unbind())
     }
@@ -3454,7 +3496,7 @@ impl CompactBbox {
     }
     #[getter]
     fn snapshot_bytes(&self) -> usize {
-        self.raw.len()
+        self.raw.len() + self.packed.as_ref().map_or(0, |p| p.bytes())
     }
     #[getter]
     fn column_bytes(&self) -> usize {
@@ -3509,9 +3551,13 @@ pub fn load_compact_bbox(
     path: &str,
     results: bool,
 ) -> PyResult<(Py<PyDict>, CompactBbox)> {
-    let raw = py
-        .detach(|| std::fs::read(path))
+    let input = py
+        .detach(|| packed_pose::read(path, results))
         .map_err(|e| PyIOError::new_err(e.to_string()))?;
+    let raw = match input {
+        packed_pose::Input::Raw(raw) => raw,
+        packed_pose::Input::Packed(handle) => return Ok((PyDict::new(py).unbind(), *handle)),
+    };
     let segm_spans = u32::try_from(raw.len()).is_ok_and(|n| n < u32::MAX);
     let fast = if results {
         py.detach(|| fast_results(&raw, segm_spans))
@@ -3544,6 +3590,7 @@ pub fn load_compact_bbox(
         metadata,
         CompactBbox {
             raw: Arc::new(raw),
+            packed: None,
             rows,
             wide,
             ground_truth,
@@ -3589,6 +3636,7 @@ fn compact_from_rows<T: Copy + Into<f64>>(
     let (rows, wide, ground_truth, boxes, pose, _) = columns.finish();
     Ok(CompactBbox {
         raw: Arc::new(Vec::new()),
+        packed: None,
         rows,
         wide,
         ground_truth,
