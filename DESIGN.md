@@ -60,6 +60,25 @@ accepted start is a real boundary (by induction from the first record), and any
 other outcome re-runs the sequential parser, which decides the result and its
 error.
 
+For large keypoint results, [the streaming loader](rust/ufcoco-py/src/compact/packed_pose.rs)
+reads 4 MiB windows and keeps the checked numeric arrays in packed blocks.
+The first record must fit the 16 KiB probe. Every record needs a box and a
+flat numeric keypoint array, without segmentation or a keypoint count.
+An unsupported row or an unconfirmed split sends the same open file back
+through the ordinary loader. This applies to regular prediction files from
+4 MiB up to the 32-bit snapshot limit.
+
+Each validated array character fits in four bits. JSON whitespace and the
+case of exponent markers can be normalized without changing a number's
+value or Python type. Each row keeps the offset and original array length.
+A worker expands just the requested array into reusable scratch space for
+the existing decoder. Discarded rows still receive the same validation.
+Consecutive records can share a byte-identical prefix of the other fields.
+Only public annotation reads need those prefixes reconstructed in file
+order. [Tests](tests/test_packed_pose.py) exercise deletion, concurrent
+evaluations with different caps, numeric syntax, and late fallback.
+See the [keypoint memory comparison](docs/benchmarks/keypoint-memory.md).
+
 Segmentation extraction parses only the selected spans, in parallel, and keeps
 compressed `counts` strings (including the `\\`-escaped form the RLE alphabet
 needs) as references into the snapshot (`GeomStore::EncodedMasks`). The engine
