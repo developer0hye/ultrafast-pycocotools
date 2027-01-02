@@ -1,7 +1,7 @@
-# Mask encoding and evaluator costs after 0.1.21
+# Mask encoding and evaluator costs in 0.1.22
 
 [PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
-merged into `main` **after** the [0.1.21 tag](https://github.com/developer0hye/ultrafast-pycocotools/releases/tag/v0.1.21).
+is included in 0.1.22. The baseline has the same evaluator code as the [0.1.21 tag](https://github.com/developer0hye/ultrafast-pycocotools/releases/tag/v0.1.21).
 This report measures the effect of changing the source at a fixed Python
 version and thread count. The [wheel comparison](i5-10400-v0121.md) and
 [free-threading experiment](free-threading.md) answer separate questions.

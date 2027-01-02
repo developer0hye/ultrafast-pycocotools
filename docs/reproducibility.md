@@ -13,7 +13,7 @@ peak memory where supported, full evaluation arrays, and a comparison report.
 - To compare standard Python and 3.15t, follow the [independent-call
   experiment](benchmarks/free-threading.md#method). Keep the reference
   extension in its own process so it cannot change the GIL state of a worker.
-- To measure the [optimisations after 0.1.21](benchmarks/evaluation-021.md#reproduction),
+- To measure the [optimisations in 0.1.22](benchmarks/evaluation-021.md#reproduction),
   use the two source builds and the same interpreter for both arms.
 - To validate your own checkout against pycocotools, follow the steps below.
 

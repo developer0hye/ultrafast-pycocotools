@@ -11,15 +11,19 @@ object detection, instance segmentation and keypoint detection. Ground-truth
 indexing, IoU/OKS matching and precision–recall accumulation run in a
 multithreaded Rust core (Rayon), exposed to Python through PyO3.
 
+- **New in [0.1.22](#improvements-in-0122).** Faster mask encoding and COCO
+  evaluation for detection, segmentation and keypoints. On a sample of 256
+  COCO objects, encoding a single C-contiguous mask was 10.77–11.09× faster
+  than in 0.1.21. The full evaluation gains are smaller and shown below.
 - **Metric parity.** On the full COCO val2017 inputs below, the `precision`,
   `recall`, `scores` and summary statistics from 0.1.21 match pycocotools
   2.0.11 byte for byte.
-- **Release performance.** On [COCO val2017](#benchmarks), the 0.1.21 wheel
+- **Wheel comparison.** On [COCO val2017](#benchmarks), the 0.1.21 wheel
   ran **53.5–167.6× faster** and used **60.1–86.5% less peak memory** than
   pycocotools 2.0.11 across the three tasks on an Intel Core i5-10400.
 - **Drop-in API.** Use `COCO`, `COCOeval` and `mask` with boxes, instance masks
   and keypoints. The evaluator also supports the LVIS federated protocol.
-- **Free-threaded Python.** Version 0.1.21 supports [CPython 3.15t](#free-threaded-python)
+- **Free-threaded Python.** Since 0.1.21 we support [CPython 3.15t](#free-threaded-python)
   on PyPI and conda-forge.
 - **[Per-batch precision, recall and F1](#per-batch-precision-recall-and-f1).**
   Score a batch or accumulate a validation run with the same matching rules as AP.
@@ -37,10 +41,10 @@ check parity on your own evaluation parameters and `COCOeval` subclasses.
 ### PyPI
 
 ```bash
-python -m pip install ultrafast-pycocotools
+python -m pip install ultrafast-pycocotools==0.1.22
 ```
 
-[0.1.21](https://pypi.org/project/ultrafast-pycocotools/0.1.21/) ships wheels
+[0.1.22](https://pypi.org/project/ultrafast-pycocotools/0.1.22/) ships wheels
 for CPython 3.8–3.15 and 3.15t on Linux x86-64 and ARM64, Intel and Apple
 Silicon macOS, and Windows x64. NumPy is the only runtime dependency.
 Building from source requires a stable [Rust toolchain](https://rustup.rs/).
@@ -48,22 +52,24 @@ Building from source requires a stable [Rust toolchain](https://rustup.rs/).
 ### conda-forge
 
 [conda-forge](https://anaconda.org/conda-forge/ultrafast-pycocotools/files)
-provides 0.1.21 for Python 3.11–3.15 and 3.15t on `linux-64`, `osx-64`
-and `win-64`. For standard CPython 3.15, create a fresh environment with
+provides builds for Python 3.11–3.15 and 3.15t on `linux-64`, `osx-64`
+and `win-64`. The channel updates separately from PyPI. These commands
+select an available 0.1.x build with 3.15t support. For standard CPython
+3.15, create a fresh environment with
 
 ```bash
-conda create -n coco315 -c conda-forge python=3.15 ultrafast-pycocotools=0.1.21
+conda create -n coco315 -c conda-forge python=3.15 "ultrafast-pycocotools>=0.1.21,<0.2"
 conda activate coco315
 ```
 
 ### Free-threaded Python
 
 With an existing CPython 3.15t interpreter, run
-`python -m pip install "ultrafast-pycocotools>=0.1.21"`. To create a
+`python -m pip install ultrafast-pycocotools==0.1.22`. To create a
 free-threaded environment with conda instead, run
 
 ```bash
-conda create -n coco315t -c conda-forge python-freethreading=3.15 ultrafast-pycocotools=0.1.21
+conda create -n coco315t -c conda-forge python-freethreading=3.15 "ultrafast-pycocotools>=0.1.21,<0.2"
 conda activate coco315t
 ```
 
@@ -143,7 +149,9 @@ starting worker threads.
 
 ## Benchmarks
 
-### Released wheels on COCO val2017
+### Released wheels on COCO val2017 (0.1.21)
+
+This comparison uses the previous release. See [the 0.1.22 source comparison](#improvements-in-0122) for the changes in this release.
 
 All four packages evaluated the same saved YOLO26n, YOLO26n-seg and YOLO26n-pose
 predictions on 5,000 images. The timer covers JSON loading, indexing, matching,
@@ -169,14 +177,14 @@ The report includes the full range of times and retains all six samples.
 [Timings, CPU, array comparisons and raw samples](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/i5-10400-v0121.md)
 · [Other hosts and historical results](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/README.md)
 
-### Changes on main after 0.1.21
+### Improvements in 0.1.22
 
 [PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
-landed **after the 0.1.21 release**. The following measurements compare
-two release-mode source builds on the same i5-10400. For complete evaluations
+is included in 0.1.22. The following measurements compare release-mode
+source builds before and after that change on the same i5-10400. For complete evaluations
 on CPython 3.15t with two Rayon threads, the median wall times were
 
-| COCO val2017 task | 0.1.21 code | With #49 | Time saved |
+| COCO val2017 task | 0.1.21 code | 0.1.22 code | Time saved |
 | --- | ---: | ---: | ---: |
 | Detection (`bbox`) | 288.1 ms | 252.8 ms | 12.3% |
 | Segmentation (`segm`) | 942.4 ms | 838.4 ms | 11.0% |
@@ -189,14 +197,6 @@ the tested Python and thread settings. This operation is useful when exporting
 instance masks. Evaluation of predictions already stored as compressed RLE
 skips this encoding step.
 [Source builds, mask layouts and validation](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/evaluation-021.md)
-
-To try these changes in a fresh virtual environment with Git and stable
-Rust installed, build the merge commit. This build still reports version
-`0.1.21`, so keep it separate from the released wheel.
-
-```bash
-python -m pip install "git+https://github.com/developer0hye/ultrafast-pycocotools.git@34ca175c592f9bd3cedbc0a4da663ee89ff3db20"
-```
 
 ## Used by
 
