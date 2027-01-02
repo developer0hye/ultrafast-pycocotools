@@ -32,13 +32,11 @@ fn code(b: u8) -> u8 {
 
 #[inline(always)]
 fn character(n: u8) -> u8 {
-    if n == 15 {
-        b'e'
-    } else if n == 10 {
-        b' '
-    } else {
-        n + if n < 10 { b'0' } else { b' ' }
-    }
+    // Keep the two exceptions branchless. With nested conditionals LLVM
+    // emits a branch per character on Apple silicon instead of vectorizing.
+    // 0..9 add '0', 11..14 add ' '. Code 10 is a space and 15 is 'e'.
+    let ascii = n + b'0' - (u8::from(n >= 10) << 4);
+    ascii - 10 * u8::from(n == 10) + (b'e' - (b' ' + 15)) * u8::from(n == 15)
 }
 
 // Pair the two halves of each 32-byte group so the compiler can vectorize

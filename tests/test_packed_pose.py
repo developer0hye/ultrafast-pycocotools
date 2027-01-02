@@ -25,6 +25,9 @@ def pose_json():
     records = []
     for i in range(64):
         points = [x if i % 3 else 37.0, 0.1, 2] * 17
+        # Exercise every code in the packed alphabet at all byte alignments.
+        points[2] = -0.123456789
+        points[5] = 1.23456789e+24
         points[-6:] = [-0.0, -1.5e-10, 2, x, 0.1, 3.5e+32]
         record = dict(image_id=1 if i < 48 else 2, file_name="long-name-0000000001.jpg",
                       category_id=7, bbox=[0, 0, 48, 48], score=0.5 if i % 5 else 0.6,
