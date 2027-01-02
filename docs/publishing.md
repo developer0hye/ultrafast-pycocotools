@@ -58,12 +58,12 @@ gh workflow run release.yml --ref main -f publish=false
 Branches named `release/**` also build automatically without uploading. Download
 the tested wheels from the run's `distribution-*` artifacts into `dist/`.
 In a fresh environment, install NumPy first and restrict the evaluator
-install to that directory. Substitute the candidate version for 0.1.21.
+install to that directory. Substitute the candidate version for 0.1.22.
 
 ```bash
 python -m pip install numpy
 python -m pip install --no-index --only-binary=ultrafast-pycocotools \
-  --find-links=dist ultrafast-pycocotools==0.1.21
+  --find-links=dist ultrafast-pycocotools==0.1.22
 ```
 
 Installing a compatible wheel requires no Rust compiler. Installing the source
@@ -80,12 +80,12 @@ After the build and Library CI pass, and the PyPI publisher is configured:
 3. Create and push `v<version>` at the tested commit on main.
 4. Explicitly run the release workflow on that tag with `publish=true`.
 
-For example, for version 0.1.21:
+For example, for version 0.1.22:
 
 ```bash
-git tag v0.1.21
-git push origin v0.1.21
-gh workflow run release.yml --ref v0.1.21 -f publish=true
+git tag v0.1.22
+git push origin v0.1.22
+gh workflow run release.yml --ref v0.1.22 -f publish=true
 ```
 
 The upload job publishes the exact artifacts that passed the build/test jobs in
@@ -94,7 +94,7 @@ not allow overwriting a released distribution: fixes require a new version.
 After publication, verify installation from PyPI in a fresh environment:
 
 ```bash
-python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.21
+python -m pip install --only-binary=ultrafast-pycocotools ultrafast-pycocotools==0.1.22
 python -c "import importlib.metadata as m; import ultrafast_pycocotools._ufcoco; print(m.version('ultrafast-pycocotools'))"
 ```
 
@@ -116,8 +116,8 @@ Create it right after the upload succeeds, on the same tag:
 3. Create it, attaching both files:
 
    ```bash
-   gh release create v0.1.21 --verify-tag --latest \
-     -t "v0.1.21: <one-line summary>" --notes-file notes.md \
+   gh release create v0.1.22 --verify-tag --latest \
+     -t "v0.1.22: <one-line summary>" --notes-file notes.md \
      SHA256SUMS pypi-verification.json
    ```
 
@@ -136,12 +136,11 @@ includes `SHA256SUMS` and `pypi-verification.json`. Fresh Linux x86-64 PyPI
 installs on CPython 3.12 and 3.15t passed mask round trips, concurrent
 calls and full COCO val2017 parity checks for all three tasks.
 
-To check the public file list and hashes against the tested artifacts for
-this release, run the following in a new directory. The script checks the
+To check 0.1.22 after publication, run the following in a new directory. The script checks the
 filenames and content digests. It does not verify attestation signatures.
 
 ```sh
-gh release download v0.1.21 -R developer0hye/ultrafast-pycocotools -p SHA256SUMS
+gh release download v0.1.22 -R developer0hye/ultrafast-pycocotools -p SHA256SUMS
 python3 - <<'PY'
 import hashlib
 import json
@@ -155,7 +154,7 @@ for line in Path("SHA256SUMS").read_text().splitlines():
     if name in expected:
         raise SystemExit(f"duplicate entry for {name}")
     expected[name] = digest
-with urlopen("https://pypi.org/pypi/ultrafast-pycocotools/0.1.21/json") as response:
+with urlopen("https://pypi.org/pypi/ultrafast-pycocotools/0.1.22/json") as response:
     files = json.load(response)["urls"]
 if len(expected) != 46 or len(files) != 46 or set(expected) != {f["filename"] for f in files}:
     raise SystemExit("distribution set mismatch")
@@ -299,5 +298,9 @@ The [release PR](https://github.com/developer0hye/ultrafast-pycocotools/pull/48)
 also updates the locked serde dependencies and the pinned RF-DETR test
 environment. See the [independent-call benchmarks](benchmarks/free-threading.md)
 and the [published wheel comparison](benchmarks/i5-10400-v0121.md).
-The [subsequent optimisation measurements](benchmarks/evaluation-021.md)
-cover changes merged after this release.
+
+Version 0.1.22 includes the mask encoder, compact prediction reader and
+rasterisation changes in [PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49).
+The [paired source-build report](benchmarks/evaluation-021.md) compares the
+evaluation code with 0.1.21. The four-wheel comparison retains the versions
+actually measured. The Python API and supported wheel platforms are unchanged.

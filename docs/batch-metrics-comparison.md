@@ -2,7 +2,7 @@
 
 This historical cross-library comparison uses ultrafast-pycocotools 0.1.14.
 See the [0.1.21 batch measurements](benchmarks/i5-10400-v0121.md#batch-metrics)
-for the current release on the same saved predictions.
+for a newer comparison on the same saved predictions.
 
 How long other libraries take to score detection batches, and what each of
 them computes, next to `metrics.DetectionMetrics`

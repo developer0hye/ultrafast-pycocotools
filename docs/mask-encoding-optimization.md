@@ -1,7 +1,7 @@
 # Mask encoding optimization (0.1.7)
 
 This report covers the 0.1.7 optimisation. For a comparison of C-order,
-Fortran-order and stacked masks after 0.1.21, see the
+Fortran-order and stacked masks in 0.1.22, see the
 [mask encoder measurements](benchmarks/evaluation-021.md#individual-operations).
 
 The published 0.1.7 release includes the dense-mask encoding optimization identified in

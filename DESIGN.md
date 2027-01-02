@@ -8,8 +8,7 @@ constrained by numerical equivalence.
 This document describes the source tree. The [0.1.21 release](docs/publishing.md#release-history)
 introduced free-threaded Python support. [PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
 later changed mask encoding, prediction parsing and the scheduling of
-rasterisation. Those changes are in `main` and first appear after the 0.1.21
-tag. Historical profiling figures describe the workloads in their sections.
+rasterisation. Those changes are included in 0.1.22. Historical profiling figures describe the workloads in their sections.
 See the [benchmark index](docs/benchmarks/README.md) for comparisons by version.
 
 ## Where to start
@@ -239,7 +238,7 @@ how Python worker counts interact with the shared Rayon pool.
 
 For segmentation and boundary inputs, count ground-truth and detection masks
 together. The reader emits ground truth first, so the number of ground-truth
-masks fixes the split point in the result. In the implementation after 0.1.21,
+masks fixes the split point in the result. Starting in 0.1.22,
 `extract_both` chooses the path by this count.
 
 | Masks from Python lists | Work |

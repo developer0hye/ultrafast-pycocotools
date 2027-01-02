@@ -1,7 +1,7 @@
 # Benchmarks and validation reports
 
-The [project README](../../README.md#benchmarks) separates published wheels
-from changes on `main`. Compare numbers within a single experiment. Different
+The [project README](../../README.md#benchmarks) separates the 0.1.21 wheel comparison
+from paired source builds for 0.1.22. Compare numbers within a single experiment. Different
 hosts, interpreter builds, inputs and timing boundaries can change the results.
 
 ## Current headline
@@ -10,12 +10,12 @@ hosts, interpreter builds, inputs and timing boundaries can change the results.
 | --- | --- |
 | How does the released 0.1.21 wheel compare with pycocotools, faster-coco-eval and hotcoco? | [Full COCO val2017 on an Intel Core i5-10400](i5-10400-v0121.md) and [batch metrics](i5-10400-v0121.md#batch-metrics) |
 | Can independent Python calls run with the GIL disabled? | [Standard 3.15 and free-threaded 3.15t](free-threading.md) |
-| What changed after 0.1.21? | [Mask encoding, detection, segmentation and pose](evaluation-021.md) |
+| What changed in 0.1.22? | [Mask encoding, detection, segmentation and pose](evaluation-021.md) |
 
 The earlier four-wheel comparisons for [0.1.12](i5-10400-v0112.md) and
 [0.1.11](i5-10400-v0111.md) retain their measured versions and results.
 
-## Evaluation after 0.1.21
+## Evaluation in 0.1.22
 
 [PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
 compares paired source builds on CPython 3.12 and 3.15t with one and two
