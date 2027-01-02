@@ -110,6 +110,49 @@ skip without those projects; CI runs them in
   saved pycocotools oracle for bbox, segm and keypoints.
 - State what got worse or did not move. Record commits, host and input hashes
   in a `docs/*.md` report and link it from `docs/benchmarks/README.md`.
+- Follow the [documentation checklist](#documentation-checklist) in the same
+  pull request, including changes that land between releases.
+
+## Documentation checklist
+
+Before finishing any change, check the user-facing claims it affects.
+Update the README, examples, API docs, `DESIGN.md`, benchmark reports and
+index, and publishing instructions wherever the change makes them stale.
+
+1. **Refresh measurements when performance changes.** For changes to
+   loading, evaluation, memory use or benchmark methodology, remeasure the
+   affected comparisons on the final code. For the headline chart, run
+   `bench/hotcoco_benchmark.py` on the same inputs and settings across all
+   displayed backends and tasks. Save the samples, medians, exactness checks,
+   versions, host, thread count and input hashes under `bench/results/`.
+2. **Identify the build.** Label a source build with its measured commit in
+   the README, charts and report, even when its package version matches the
+   last release. Keep installation instructions on the published version.
+   On release, verify the shipped wheels before attributing results to them.
+   Keep older reports under their original versions. If a measurement is
+   unavailable, label the older result as historical and explain the gap.
+3. **Update the whole comparison together.** Use one result file for the
+   headline numbers, ratios, README table and both themes. Regenerate
+   `docs/assets/readme-benchmark-{light,dark}.svg` with `bench/plot_readme.py`.
+   Pass `--results <run>/results.json --summary-out bench/results/readme-<id>/summary.json`
+   and add `--ultrafast-source <measured-commit>` for a source build.
+   Check wall time and peak RSS for boxes, segmentation and keypoints.
+   Link the data and report, update `docs/benchmarks/README.md`, and check
+   descriptions, alt text and image URLs for stale labels. Set `?v=` on both
+   image URLs to the seven-character commit or measured wheel version so
+   readers get fresh images.
+4. **Verify what readers see.** Run `python -m pytest -q tests/test_readme_benchmark.py`,
+   inspect both rendered charts, and check links and examples. After merge,
+   verify the README and both SVGs served from `main`. Include the evidence
+   and any remaining limitations in the pull request.
+
+## Temporary files
+
+Use a task-specific temporary directory for builds, downloaded fixtures and
+benchmark runs. After each stage, clean up the files and environments you
+created that are no longer needed. Keep reproducible results and user files.
+Remove a temporary worktree only after checking it is clean and its commits
+are preserved.
 
 ## Adding or upgrading an external dependency
 
@@ -188,6 +231,9 @@ an integration as done until all of these hold.
   pull request.
 - Branch from `main`; one topic per pull request. Documentation, comments and
   examples are written in English.
+- After merge, clean up the task's temporary branches and worktrees. Check
+  that the PR head is in `main`, the branch still points to that commit,
+  and the worktree has no unsaved files. Preserve unmerged work and tags.
 - The required `CI` status includes the RF-DETR, Ultralytics and SAHI integration
   jobs, which run pinned upstream commits against the pull request build.
   `upstream-canary.yml` checks the latest upstream revisions weekly.
