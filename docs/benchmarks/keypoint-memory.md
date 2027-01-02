@@ -1,22 +1,22 @@
 # Peak memory for keypoint evaluation
 
 On 5,000 COCO val2017 images with 134,663 YOLO26n-pose detections, streaming
-the prediction file reduced median peak RSS from **246.4 to 169.4 MB** in
-two-thread source builds. The hotcoco 1.8.0 wheel used **178.7 MB** in the
+the prediction file reduced median peak RSS from **246.8 to 170.0 MB** in
+two-thread source builds. The hotcoco 1.8.0 wheel used **179.2 MB** in the
 same experiment. This change is in the source tree after 0.1.22.
 
 ## Measurements
 
 | Threads | Build | Wall s | CPU s | Peak RSS MB |
 | ---: | --- | ---: | ---: | ---: |
-| 1 | hotcoco 1.8.0 wheel | 0.871 | 0.870 | 176.6 |
-| 1 | ultrafast 0.1.22 wheel | 0.356 | 0.348 | 247.0 |
-| 1 | ultrafast 0.1.22 source | 0.349 | 0.347 | 246.9 |
-| 1 | Packed source build | 0.348 | 0.337 | 169.6 |
-| 2 | hotcoco 1.8.0 wheel | 0.533 | 0.964 | 178.7 |
-| 2 | ultrafast 0.1.22 wheel | 0.246 | 0.340 | 246.6 |
-| 2 | ultrafast 0.1.22 source | 0.270 | 0.362 | 246.4 |
-| 2 | Packed source build | 0.248 | 0.375 | 169.4 |
+| 1 | hotcoco 1.8.0 wheel | 0.684 | 0.682 | 177.0 |
+| 1 | ultrafast 0.1.22 wheel | 0.260 | 0.260 | 247.2 |
+| 1 | ultrafast 0.1.22 source | 0.259 | 0.259 | 247.1 |
+| 1 | Packed source build | 0.252 | 0.252 | 170.0 |
+| 2 | hotcoco 1.8.0 wheel | 0.381 | 0.696 | 179.2 |
+| 2 | ultrafast 0.1.22 wheel | 0.194 | 0.265 | 246.8 |
+| 2 | ultrafast 0.1.22 source | 0.193 | 0.264 | 246.8 |
+| 2 | Packed source build | 0.172 | 0.260 | 170.0 |
 
 Each cell is the median of six fresh processes. Peak RSS is the process
 high-water mark in decimal MB. The timer includes reading both files,
@@ -25,11 +25,13 @@ and verification are outside that timer. These figures apply to passing
 the filename to `loadRes`. Creating Python dictionaries first or reading
 all public annotations incurs separate allocations.
 
-The two-thread build used about 31% less memory than the previous source
-build and 5% less than hotcoco. Its median wall time was close to that of
-the published ultrafast wheel. CPU time rose by 3.6% versus the matched
-source build at two threads. One-thread wall time barely changed. The host
-was busy during this run, so small timing differences are inconclusive.
+The packed build used about 31% less memory than the previous source
+build at two threads and 5.2% less than hotcoco. Two-thread wall time
+fell by 11% versus the matched source build. One-thread wall time and CPU
+time changed by less than 3%. The updated unpacker lets the compiler process
+multiple characters per instruction on Apple silicon. The measurements
+in this table are from Linux x86-64. Other processes were active during
+the runs, so small timing differences are inconclusive.
 [Samples, versions, input hashes and CPU load](../../bench/results/keypoint-memory.json)
 include every timed run.
 
@@ -53,7 +55,7 @@ paths. A late unsupported row can require a second read.
 Linux x86-64, Intel Core i5-10400, CPython 3.12.14, NumPy 2.4.4, rustc 1.97.1
 and maturin 1.15.0. Source builds used `maturin build --release --locked --strip`
 on [the 0.1.22 base](https://github.com/developer0hye/ultrafast-pycocotools/commit/f45fe7f3054f0e0cf2a4888ba62fe00b23ac40e6)
-and [the packed loader](https://github.com/developer0hye/ultrafast-pycocotools/commit/40f31835199d8413fdf282db37943c66e5ef1d56).
+and [the packed loader](https://github.com/developer0hye/ultrafast-pycocotools/commit/925ce68a40358a66efcc324c220c1c466fe0bd8b).
 Both have the same package version. The wheel rows use the respective
 published packages in a separate environment.
 

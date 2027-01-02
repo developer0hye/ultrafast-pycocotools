@@ -152,8 +152,8 @@ starting worker threads.
 ### Keypoint memory after 0.1.22
 
 On 5,000 COCO val2017 images, passing the YOLO26n-pose prediction file to
-`loadRes` reduced peak RSS from **246.4 MB to 169.4 MB** with the new loader
-in matched two-thread source builds. The hotcoco 1.8.0 wheel used 178.7 MB
+`loadRes` reduced peak RSS from **246.8 MB to 170.0 MB** with the new loader
+in matched two-thread source builds. The hotcoco 1.8.0 wheel used 179.2 MB
 in the same run. This change is available from source.
 [Timing, CPU cost and supported inputs](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/keypoint-memory.md)
 
