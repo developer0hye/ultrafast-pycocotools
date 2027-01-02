@@ -1,5 +1,8 @@
 # Ultralytics PR #26101 review evidence
 
+This is the historical checklist for a closed proposal. See the
+[validation report](ultralytics-pr26101-validation.md) for its scope.
+
 This checklist tracks every acceptance requirement in Glenn Jocher's
 [review](https://github.com/ultralytics/ultralytics/pull/26101#pullrequestreview-5142733326)
 and [additional comment](https://github.com/ultralytics/ultralytics/pull/26101#issuecomment-5586442824).

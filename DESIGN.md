@@ -5,9 +5,12 @@ explains what the library does; this document explains why it is implemented
 this way. Many choices that could look simpler in another implementation are
 constrained by numerical equivalence.
 
-Profiling numbers below are historical development measurements, with the input
-and timing scope described in each section. For the current default behavior,
-see the [0.1.4 efficiency report](docs/efficiency-v014.md).
+This document describes the source tree. The [0.1.21 release](docs/publishing.md#release-history)
+introduced free-threaded Python support. [PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
+later changed mask encoding, prediction parsing and the scheduling of
+rasterisation. Those changes are in `main` and first appear after the 0.1.21
+tag. Historical profiling figures describe the workloads in their sections.
+See the [benchmark index](docs/benchmarks/README.md) for comparisons by version.
 
 ## Where to start
 
@@ -18,6 +21,8 @@ see the [0.1.4 efficiency report](docs/efficiency-v014.md).
 | Generate thresholds in Rust | [Rule 3](#rule-3-the-caller-constructs-the-grids) |
 | Reduce memory on large datasets | [Data structures](#data-structures-dense-tables-do-not-scale-to-objects365) |
 | Understand evaluation order | [Loop structure](#loop-structure-fused-evaluation-and-accumulation) |
+| Change Python object access or thread scheduling | [Free-threaded Python](#free-threaded-python) |
+| Optimize mask encoding | [Mask layouts and encoding](#mask-layouts-and-encoding) |
 | Add a metric | [Extension points](#extension-points) |
 
 ## Compact file inputs
@@ -34,11 +39,21 @@ compact cache. Later evaluation therefore observes mutations. Existing metadata
 index identity is preserved during this transition; explicit `createIndex()`
 still rebuilds indexes. The owned snapshot preserves unknown fields and remains
 valid after file modification/deletion. Pickling and deepcopy materialize first.
-Subclasses, unsupported schemas and non-bbox evaluators use the ordinary path.
+Unsupported schemas fall back to the ordinary path. The evaluator also
+honours subclass overrides of `_collect`. Eligible mask and pose evaluations
+can use compact geometry directly.
 The [0.1.3 report](docs/efficiency-v013.md) separates output-storage lower bounds
 from optional representation costs and measured process RSS.
 
-Loading records spans into the snapshot for `keypoints`, `num_keypoints` and
+For a common prediction layout, `prediction_prefix` checks the exact keys
+and separators for image ID, optional file name, category ID, box and score.
+Other layouts use the general record parser. The fast path retains the
+already-seen field flags when more fields follow. Short decimal parsing
+falls back to the full numeric parser outside its supported domain. On
+x86-64, AVX2 detection selects the wider pose scanner. Both scanners must
+accept the same grammar and preserve exact values.
+
+The loader records spans into the snapshot for `keypoints`, `num_keypoints` and
 `segmentation` values, as 32-bit offsets. Result arrays of 4 MiB or more are
 parsed in parallel chunks split at candidate record starts; a chunk is accepted
 only if its last record ends exactly where the next chunk starts, so every
@@ -51,9 +66,8 @@ compressed `counts` strings (including the `\\`-escaped form the RLE alphabet
 needs) as references into the snapshot (`GeomStore::EncodedMasks`). The engine
 decodes each with `Rle::from_str`'s loop inside `compute_iou`. Every annotation
 lies in exactly one evaluated cell, so a mask is decoded at most once, as
-before, but the decoded run arrays no longer coexist. Boundary evaluation and
-the dictionary route keep the pipelined rasteriser described under
-[Parallelism](#parallelism). See the
+before, but the decoded run arrays no longer coexist. The [dictionary path](#dictionary-extraction) uses a
+separate rasteriser when it can overlap work with the reader. See the
 [task bottleneck report](docs/task-bottleneck-optimization.md).
 
 ## Borrowed workspaces in 0.1.4
@@ -196,11 +210,72 @@ completed category is copied into the final tensors under a short lock, then
 its local arrays are released. This avoids retaining a second full set of
 result tensors.
 
-Reading Python annotations requires the GIL and is single-threaded. Geometry is
-collected in chunks of 4,096 annotations; rasterization runs with the GIL
-released through `py.detach()`. Peak storage is one chunk plus completed RLEs,
-instead of all polygons plus all RLEs. Compact file inputs need neither the GIL
-nor this pipeline; see [Compact file inputs](#compact-file-inputs).
+### Free-threaded Python
+
+The extension declares `#[pymodule(gil_used = false)]`. On standard CPython,
+reading Python annotations requires the GIL. On free-threaded CPython, the
+caller still needs an attached thread state to access Python objects. Each
+evaluation reads its Python objects on its calling thread. Independent calls
+can proceed concurrently. Workers that rasterise geometry receive owned Rust
+data and never access the Python annotations.
+
+- Give each Python worker its own `COCO`, `COCOeval` and `DetectionMetrics`.
+  The evaluator and its inputs can contain mutable state. Do not change shared
+  annotations or process-wide import aliases during calls.
+- Keep NumPy inputs and all aliases of their storage read-only during a call.
+  On free-threaded Python, the typed batch reader holds a checked read borrow
+  while copying values. The mask encoder retains its array borrow until all
+  Rayon reads finish, including reads from negative-stride views. Neither
+  mechanism can prevent an unrelated writer from mutating the backing memory.
+- `py.detach` lets the interpreter synchronise while Rust runs or waits.
+  Detach around blocking chunk sends and worker shutdown. Close the channel
+  and join the worker even if conversion raises a Python exception.
+
+The release tests exercise these rules in a [clean 3.15t child process](docs/ci.md#free-threaded-cpython).
+The [independent-call measurements](docs/benchmarks/free-threading.md) show
+how Python worker counts interact with the shared Rayon pool.
+
+### Dictionary extraction
+
+For segmentation and boundary inputs, count ground-truth and detection masks
+together. The reader emits ground truth first, so the number of ground-truth
+masks fixes the split point in the result. In the implementation after 0.1.21,
+`extract_both` chooses the path by this count.
+
+| Masks from Python lists | Work |
+| --- | --- |
+| 0 | Return after reading. Boxes, poses and fully compact inputs need no mask worker. |
+| 1–4,096 | Read one chunk and detach to rasterise it without a channel. |
+| Above 4,096 | A scoped worker consumes chunks while the calling thread continues reading. The channel holds at most two queued chunks. |
+
+The limits describe queued work. The reader and worker can each hold another
+chunk, and completed RLEs remain live. A chunk of up to four masks can reuse
+one polygon scratch buffer on the ordinary RLE conversion path. Larger groups
+use Rayon with indexed output to preserve order. See the [implementation](rust/ufcoco-py/src/lib.rs)
+and [chunk-boundary tests](tests/test_compact_files.py).
+
+### Mask layouts and encoding
+
+COCO RLE traverses columns. `mask.encode` accepts a two-dimensional plane or
+a stack in `(height, width, count)` order. The [encoder](rust/ufcoco-py/src/mask.rs)
+chooses a path from the array layout.
+
+- A Fortran-contiguous plane already has the required order. Compare adjacent
+  bytes directly.
+- For a single eligible C-contiguous plane on x86-64, compare streams one row
+  apart to find vertical transitions. Record up to 32 changes per column.
+  At the start of a column, compare its first pixel with the last pixel of the
+  preceding column, using background for the first column. Emit the changes
+  in column order. If a column overflows the buffer, restart with tiles.
+- Eligible interleaved C stacks use a tiled transpose. Other shapes and
+  architectures use the strip or strided paths. Reversed and broadcast views
+  retain their original strides.
+
+The x86-64 transition scanner selects AVX2 at runtime and has an SSE2
+baseline. Tests compare both paths with a scalar walk at unaligned offsets,
+different strides and every tail length. The [mask measurements](docs/benchmarks/evaluation-021.md#individual-operations)
+time the public API. Loading compressed RLE from JSON does not call this
+encoder.
 
 ## Rejected optimization: skip unused masks
 
@@ -362,10 +437,10 @@ covered `to_bbox` for 467,000 RLEs, plus `area`, `bb_iou` and allocations.
 Division accounted for an estimated 0.104 s, obtained by comparing `area` and
 `toBbox` on identical inputs.
 
-Further savings would require computing and caching `to_bbox`/`area` during
-rasterization. With a single rasterization worker, moving this work would grow
-the serial section and offset gains in the parallel section. Parallelizing the
-rasterizer with Rayon is therefore a prerequisite for that candidate change.
+At the time of that experiment a single rasterisation worker limited the
+benefit of moving box and area computation earlier. Current dictionary
+extraction can use Rayon within a chunk. See [Parallelism](#parallelism)
+for the current scheduling rules.
 
 ## Loading becomes the dominant cost
 
@@ -450,10 +525,10 @@ Measurement rules:
 
 `profile_engine.py` reports extraction and evaluation differently:
 
-- Extraction measures wall time on two overlapping threads. Python annotation
-  reading needs the GIL; rasterization does not. They run concurrently, so
-  `read` and `rasterise` must not be added. `read_blocked` helps identify the
-  bottleneck.
+- Extraction records time spent reading Python objects and rasterising masks.
+  Above one chunk these phases can overlap, so adding them can overstate wall
+  time. `read_blocked` measures time spent sending work. A single chunk needs
+  no channel and the two phases run in sequence.
 - Evaluation reports time summed over worker threads and can exceed wall time.
   The sum describes where worker time goes; its ratio to wall time, shown as
   parallel speedup, indicates how effectively the phase overlaps across workers.

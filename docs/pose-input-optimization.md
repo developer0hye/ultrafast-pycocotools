@@ -60,6 +60,6 @@ For allocation diagnostics, build separate wheels with `maturin build --release 
 | 4.1 One-byte verdicts | Not attempted. |
 | 4.2 Reverse-count accumulation | Not attempted. |
 | 4.3 Image-block matrix lifetime | Not attempted. |
-| 5 Ownership / free-threading audit | Reentrant bbox/polygon crash reproduced and fixed in 0.1.10; extension explicitly requires the GIL. Full free-threading audit remains open. |
+| 5 Ownership / free-threading audit | 0.1.10 fixed the reentrant bbox/polygon crash and required the GIL. [Free-threaded 3.15t support](../DESIGN.md#free-threaded-python) followed in 0.1.21. |
 
 No claim of a theoretical speed or memory optimum is made. The remaining proposals need independent correctness and performance experiments.

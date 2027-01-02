@@ -158,8 +158,12 @@ pub struct Outcomes {
   `per_instance`.
 - `max_det` must be at most `params.max_dets.last()` (the engine truncates to
   that before matching); the Python side validates it.
-- The binding returns NumPy arrays (`outcome` as a `(D, T)` `uint8` array) and
-  the outcome constants, with the GIL released.
+- The binding detaches from Python while the Rust core computes outcomes.
+  It then constructs the Python result with NumPy arrays (including the
+  `(D, T)` `uint8` outcome array) and the outcome constants.
+- On CPython 3.15t, give each worker a separate `DetectionMetrics` instance.
+  Keep the input arrays and tensors read-only during each call. See the
+  [free-threaded ownership rules](../DESIGN.md#free-threaded-python).
 - Unlike calling `per_instance` once per threshold, this matches once for all
   IoU thresholds.
 

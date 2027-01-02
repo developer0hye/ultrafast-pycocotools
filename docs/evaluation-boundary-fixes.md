@@ -4,7 +4,10 @@ RF-DETR integration against upstream `51c3ed1f14d5dbcd2b74d3af12db0ff3c324253d` 
 
 The expert's Python ownership audit also led to a reproduced native crash: a coordinate object's `__float__` can clear its containing list during bbox or polygon extraction. Holding the GIL does not prevent this reentrant mutation. Both 0.1.9 reproducers terminated with SIGSEGV on macOS/CPython 3.12. Checked list access now raises `IndexError` instead. Each regression runs in a subprocess so a future native crash cannot terminate the test runner.
 
-The extension explicitly requires the GIL until its Python extraction and blocking rasterization joins have been audited for free-threaded execution. This is not a claim of free-threaded support or of complete input-boundary security coverage.
+Version 0.1.10 explicitly required the GIL. Version 0.1.21 added support
+for CPython 3.15t. See the [current ownership and worker shutdown rules](../DESIGN.md#free-threaded-python)
+and the [concurrent regression tests](ci.md#free-threaded-cpython).
+The reentrant access issue described above also applies to GIL-enabled Python.
 
 Validation of the source candidate on macOS, CPython 3.12, NumPy 2.4.4:
 

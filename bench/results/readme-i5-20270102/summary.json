@@ -1,0 +1,4946 @@
+{
+ "started_utc": "2027-01-02T02:36:59.551132+00:00",
+ "cpu": "Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz",
+ "physical_cores": 6,
+ "logical_cpus": 12,
+ "ram_bytes": 33547890688,
+ "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.39",
+ "python": "3.12.14 (main, Sep  1 2026, 14:16:52) [Clang 22.1.3 ]",
+ "packages": {
+  "hotcoco": "1.8.0",
+  "ultrafast-pycocotools": "0.1.21",
+  "pycocotools": "2.0.11",
+  "faster-coco-eval": "1.8.1",
+  "numpy": "2.4.4",
+  "psutil": "7.2.2"
+ },
+ "backends": [
+  "pycocotools",
+  "faster",
+  "hotcoco",
+  "ufcoco"
+ ],
+ "input_sha256": {
+  "instances_val2017.json": "e8c7f7908f1d7278341fae127d0da654f102f11bd7b21d8aeefa635b8c810b6f",
+  "detect-predictions.json": "950756817cbaf3442e766a787852729cbb5dd6781a242117c36d6a9dbac7c4be",
+  "segment-predictions.json": "5299053c37b1621e2c819ab23800ad43960983afd89e9a480a5ae46342c182de",
+  "person_keypoints_val2017.json": "788e2dae83c86bd547be7fab269d6399df5671063d29a61360cdb2cc370d2b14",
+  "pose-predictions.json": "15701515f2a27a5e3ca5db903ae0997360728c375739b12b1c198e460c83b885"
+ },
+ "script_sha256": {
+  "hotcoco_benchmark.py": "925c0fe007584f45dbb9aeae9fe50568f539ba8cf11fc03026bcbff425b127d6",
+  "run_impl.py": "1f42ef0e346a7ae25d822b3ac1fe5d2172957a3e0498a547a9fc1add859b5819"
+ },
+ "threads": [
+  2
+ ],
+ "rounds": 6,
+ "modes": [
+  "files"
+ ],
+ "tasks": [
+  "bbox",
+  "segm",
+  "keypoints"
+ ],
+ "method": "Released wheels; 1 excluded array-export warmup per backend/task/mode/thread; alternating backend order and reversed thread order each round; fresh process each run. Wall/CPU include GT and DT loading, construction, evaluation and summary; imports and post-timing hashes excluded. RSS captured before output conversion/hash/export. List route includes Python JSON parsing of DT; GT is a file in both routes. No timing-based exclusions; host telemetry includes child startup and verification.",
+ "parity": {
+  "bbox-files": {
+   "pycocotools-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "faster-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": false,
+      "unequal_values": 3650,
+      "within_1e_12": true,
+      "max_abs_diff": 2.220446049250313e-16
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "hotcoco-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "ufcoco-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   }
+  },
+  "segm-files": {
+   "pycocotools-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "faster-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": false,
+      "unequal_values": 6714,
+      "within_1e_12": true,
+      "max_abs_diff": 2.220446049250313e-16
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "hotcoco-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "ufcoco-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       80,
+       4,
+       3
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   }
+  },
+  "keypoints-files": {
+   "pycocotools-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "faster-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "hotcoco-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   },
+   "ufcoco-t2": {
+    "arrays": {
+     "precision": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "recall": {
+      "reference_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     },
+     "scores": {
+      "reference_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "candidate_shape": [
+       10,
+       101,
+       1,
+       3,
+       1
+      ],
+      "byte_identical": true,
+      "unequal_values": 0,
+      "within_1e_12": true,
+      "max_abs_diff": 0.0
+     }
+    },
+    "stats_max_abs_diff": 0.0,
+    "same_params": true,
+    "stats_byte_identical": true
+   }
+  }
+ },
+ "summary": {
+  "bbox-files-t2-pycocotools": {
+   "wall_total": {
+    "median": 50.3525372069962,
+    "min": 48.85773326100025,
+    "max": 99.8097203939833
+   },
+   "cpu_total": {
+    "median": 50.305192477,
+    "min": 48.852969995,
+    "max": 89.51296276699999
+   },
+   "eval_total": {
+    "median": 46.29363334399386,
+    "min": 45.02241190500354,
+    "max": 93.33013985099387
+   },
+   "peak_rss_mb": {
+    "median": 1971.617792,
+    "min": 1971.26144,
+    "max": 1972.240384
+   }
+  },
+  "bbox-files-t2-faster": {
+   "wall_total": {
+    "median": 7.564311928999814,
+    "min": 7.016943243004789,
+    "max": 18.154926588009403
+   },
+   "cpu_total": {
+    "median": 11.806020036500001,
+    "min": 11.197471297,
+    "max": 16.091612856
+   },
+   "eval_total": {
+    "median": 3.5309915699981502,
+    "min": 3.1464323140025954,
+    "max": 8.85458213101083
+   },
+   "peak_rss_mb": {
+    "median": 1823.4613760000002,
+    "min": 1823.1296,
+    "max": 1824.108544
+   }
+  },
+  "bbox-files-t2-hotcoco": {
+   "wall_total": {
+    "median": 0.5733595080018858,
+    "min": 0.5437134989988408,
+    "max": 2.1865620050011785
+   },
+   "cpu_total": {
+    "median": 1.0232580325,
+    "min": 0.976492186,
+    "max": 1.700942167
+   },
+   "eval_total": {
+    "median": 0.14934580950284726,
+    "min": 0.14016015399829485,
+    "max": 0.39929845800361363
+   },
+   "peak_rss_mb": {
+    "median": 432.074752,
+    "min": 431.304704,
+    "max": 432.730112
+   }
+  },
+  "bbox-files-t2-ufcoco": {
+   "wall_total": {
+    "median": 0.3004430024957401,
+    "min": 0.2704166819967213,
+    "max": 0.9541080060080276
+   },
+   "cpu_total": {
+    "median": 0.4793330585,
+    "min": 0.435013356,
+    "max": 0.828132202
+   },
+   "eval_total": {
+    "median": 0.12297558349746396,
+    "min": 0.11354176599706989,
+    "max": 0.38559443000121973
+   },
+   "peak_rss_mb": {
+    "median": 265.68908799999997,
+    "min": 265.375744,
+    "max": 265.879552
+   }
+  },
+  "segm-files-t2-pycocotools": {
+   "wall_total": {
+    "median": 52.2088747994967,
+    "min": 51.028836751997005,
+    "max": 54.77962959899014
+   },
+   "cpu_total": {
+    "median": 52.205380049,
+    "min": 51.02294171,
+    "max": 54.776051319000004
+   },
+   "eval_total": {
+    "median": 48.049743930998375,
+    "min": 46.94901173199469,
+    "max": 50.583863081992604
+   },
+   "peak_rss_mb": {
+    "median": 2244.37248,
+    "min": 2244.235264,
+    "max": 2244.513792
+   }
+  },
+  "segm-files-t2-faster": {
+   "wall_total": {
+    "median": 16.14972984400083,
+    "min": 15.995303184994555,
+    "max": 17.196072884995374
+   },
+   "cpu_total": {
+    "median": 22.1479150335,
+    "min": 21.985172487,
+    "max": 23.209702139999997
+   },
+   "eval_total": {
+    "median": 12.020655766002164,
+    "min": 11.875175567991391,
+    "max": 12.667963613996108
+   },
+   "peak_rss_mb": {
+    "median": 2693.439488,
+    "min": 2692.788224,
+    "max": 2693.689344
+   }
+  },
+  "segm-files-t2-hotcoco": {
+   "wall_total": {
+    "median": 1.3281201229947328,
+    "min": 1.271641487001034,
+    "max": 1.4025205669968273
+   },
+   "cpu_total": {
+    "median": 2.4645272289999998,
+    "min": 2.368977552,
+    "max": 2.5773351570000003
+   },
+   "eval_total": {
+    "median": 0.634619037999073,
+    "min": 0.6036128689956968,
+    "max": 0.6645366869997815
+   },
+   "peak_rss_mb": {
+    "median": 611.0146560000001,
+    "min": 610.52928,
+    "max": 611.766272
+   }
+  },
+  "segm-files-t2-ufcoco": {
+   "wall_total": {
+    "median": 0.8814533580043644,
+    "min": 0.8666359619892319,
+    "max": 0.8982103700036532
+   },
+   "cpu_total": {
+    "median": 1.5005833735,
+    "min": 1.476174393,
+    "max": 1.531854788
+   },
+   "eval_total": {
+    "median": 0.5391162724990863,
+    "min": 0.5267149699939182,
+    "max": 0.5519898269994883
+   },
+   "peak_rss_mb": {
+    "median": 571.31008,
+    "min": 571.142144,
+    "max": 571.531264
+   }
+  },
+  "keypoints-files-t2-pycocotools": {
+   "wall_total": {
+    "median": 10.602567489499052,
+    "min": 10.325857613999688,
+    "max": 11.032646911000484
+   },
+   "cpu_total": {
+    "median": 10.6017780125,
+    "min": 10.309322522,
+    "max": 11.024787257
+   },
+   "eval_total": {
+    "median": 7.273951312999998,
+    "min": 7.051946241001133,
+    "max": 7.727774649996718
+   },
+   "peak_rss_mb": {
+    "median": 618.2666240000001,
+    "min": 618.02496,
+    "max": 618.524672
+   }
+  },
+  "keypoints-files-t2-faster": {
+   "wall_total": {
+    "median": 4.698714121008379,
+    "min": 4.54577664899989,
+    "max": 4.809971315007715
+   },
+   "cpu_total": {
+    "median": 4.8752570015,
+    "min": 4.719547417,
+    "max": 5.006943221
+   },
+   "eval_total": {
+    "median": 1.3618136525037698,
+    "min": 1.2953219459959655,
+    "max": 1.4036961820020224
+   },
+   "peak_rss_mb": {
+    "median": 617.250816,
+    "min": 617.115648,
+    "max": 617.312256
+   }
+  },
+  "keypoints-files-t2-hotcoco": {
+   "wall_total": {
+    "median": 0.37920675599525566,
+    "min": 0.3696192190036527,
+    "max": 0.4175249209947651
+   },
+   "cpu_total": {
+    "median": 0.692727647,
+    "min": 0.6833112889999999,
+    "max": 0.765781993
+   },
+   "eval_total": {
+    "median": 0.08155257100224844,
+    "min": 0.07974632200057385,
+    "max": 0.08628521399805322
+   },
+   "peak_rss_mb": {
+    "median": 179.68332800000002,
+    "min": 179.593216,
+    "max": 179.83488
+   }
+  },
+  "keypoints-files-t2-ufcoco": {
+   "wall_total": {
+    "median": 0.19822234249295434,
+    "min": 0.1962294740078505,
+    "max": 0.20106959500117227
+   },
+   "cpu_total": {
+    "median": 0.2819055885,
+    "min": 0.279589967,
+    "max": 0.285465871
+   },
+   "eval_total": {
+    "median": 0.0752099579985952,
+    "min": 0.07419681499595754,
+    "max": 0.07713989599142224
+   },
+   "peak_rss_mb": {
+    "median": 246.95808,
+    "min": 246.726656,
+    "max": 247.05024
+   }
+  }
+ },
+ "baseline_load": {
+  "utc": "2027-01-02T02:37:02.031619+00:00",
+  "cpu_percent": 57.7,
+  "available_ram": 23970086912,
+  "swap_used": 1135841280,
+  "swap_in": 163078144,
+  "swap_out": 1224564736
+ },
+ "task_invocations": [
+  {
+   "task": "bbox",
+   "started_utc": "2027-01-02T02:36:59.551132+00:00",
+   "command": [
+    "bench/hotcoco_benchmark.py",
+    "--inputs",
+    "INPUTS",
+    "--out",
+    "OUT",
+    "--backends",
+    "pycocotools",
+    "faster",
+    "hotcoco",
+    "ufcoco",
+    "--modes",
+    "files",
+    "--threads",
+    "2",
+    "--rounds",
+    "6"
+   ],
+   "raw_sha256": "059fe05bd1deacfb6e2584f831ba5f50b445f870106e93d53634c8b936cff6d1"
+  },
+  {
+   "task": "segm",
+   "started_utc": "2027-01-02T02:48:49.363814+00:00",
+   "command": [
+    "bench/hotcoco_benchmark.py",
+    "--inputs",
+    "INPUTS",
+    "--out",
+    "OUT",
+    "--backends",
+    "pycocotools",
+    "faster",
+    "hotcoco",
+    "ufcoco",
+    "--modes",
+    "files",
+    "--threads",
+    "2",
+    "--rounds",
+    "6",
+    "--tasks",
+    "segm"
+   ],
+   "raw_sha256": "7b304fd313decc894363c6ac1cee95af6223e7272a74d76e9fec7810b410ff4c"
+  },
+  {
+   "task": "keypoints",
+   "started_utc": "2027-01-02T02:59:10.036106+00:00",
+   "command": [
+    "bench/hotcoco_benchmark.py",
+    "--inputs",
+    "INPUTS",
+    "--out",
+    "OUT",
+    "--backends",
+    "pycocotools",
+    "faster",
+    "hotcoco",
+    "ufcoco",
+    "--modes",
+    "files",
+    "--threads",
+    "2",
+    "--rounds",
+    "6",
+    "--tasks",
+    "keypoints"
+   ],
+   "raw_sha256": "c11d4f80c0fb9bb9ede72caf3e968d94f851586478795593d1a72024550f3fe5"
+  }
+ ],
+ "completed_utc": "2027-01-02T03:01:39.531888+00:00",
+ "command": [
+  "bench/hotcoco_benchmark.py",
+  "--inputs",
+  "INPUTS",
+  "--out",
+  "OUT",
+  "--backends",
+  "pycocotools",
+  "faster",
+  "hotcoco",
+  "ufcoco",
+  "--modes",
+  "files",
+  "--threads",
+  "2",
+  "--rounds",
+  "6"
+ ],
+ "measurement_notes": "The first invocation completed bbox and stopped during the initial segm reference before any timed segm work. The other two invocations each measured one task. All completed timed runs are included.",
+ "runs": [
+  {
+   "name": "bbox-files-t1-pycocotools-oracle",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 1,
+   "impl": "pycocotools",
+   "label": "oracle",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 64.90519074899203,
+   "cpu_total": 64.117788945,
+   "eval_total": 60.14840291699511,
+   "peak_rss_mb": 1971.900416,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:37:02.032155+00:00",
+   "host_cpu_percent_median": 65.3,
+   "min_available_ram": 22327803904,
+   "swap_in_delta": 618496,
+   "swap_out_delta": 5861376
+  },
+  {
+   "name": "bbox-files-t2-pycocotools-warmup",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 55.562272988005134,
+   "cpu_total": 54.806738012000004,
+   "eval_total": 50.4164928800019,
+   "peak_rss_mb": 1971.068928,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:38:08.800159+00:00",
+   "host_cpu_percent_median": 30.6,
+   "min_available_ram": 22911643648,
+   "swap_in_delta": 442368,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-faster-warmup",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 7.066782330010028,
+   "cpu_total": 11.261484417,
+   "eval_total": 3.0751372010054183,
+   "peak_rss_mb": 1824.038912,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "21fd0e2de4544746",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:39:06.310917+00:00",
+   "host_cpu_percent_median": 12.95,
+   "min_available_ram": 24658771968,
+   "swap_in_delta": 57344,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-hotcoco-warmup",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 0.5257490109943319,
+   "cpu_total": 0.9404539310000001,
+   "eval_total": 0.1377528499942855,
+   "peak_rss_mb": 432.672768,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:39:14.964784+00:00",
+   "host_cpu_percent_median": 12.5,
+   "min_available_ram": 26108887040,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-ufcoco-warmup",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 0.2673591619968647,
+   "cpu_total": 0.42813820100000005,
+   "eval_total": 0.11185315899638226,
+   "peak_rss_mb": 266.735616,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:39:16.597188+00:00",
+   "host_cpu_percent_median": 10.65,
+   "min_available_ram": 25939484672,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-pycocotools-round0",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 48.85773326100025,
+   "cpu_total": 48.852969995,
+   "eval_total": 45.02241190500354,
+   "peak_rss_mb": 1971.716096,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:39:17.939511+00:00",
+   "host_cpu_percent_median": 19.0,
+   "min_available_ram": 24137027584,
+   "swap_in_delta": 475136,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-faster-round0",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 7.016943243004789,
+   "cpu_total": 11.231426893,
+   "eval_total": 3.1464323140025954,
+   "peak_rss_mb": 1823.236096,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "21fd0e2de4544746",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:40:08.489143+00:00",
+   "host_cpu_percent_median": 20.8,
+   "min_available_ram": 25200283648,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-hotcoco-round0",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.5455505749996519,
+   "cpu_total": 0.9802311109999999,
+   "eval_total": 0.14016015399829485,
+   "peak_rss_mb": 432.336896,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:40:16.838697+00:00",
+   "host_cpu_percent_median": 20.0,
+   "min_available_ram": 26773667840,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-ufcoco-round0",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.2704166819967213,
+   "cpu_total": 0.435013356,
+   "eval_total": 0.11385851699742489,
+   "peak_rss_mb": 265.879552,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:40:18.220515+00:00",
+   "host_cpu_percent_median": 23.200000000000003,
+   "min_available_ram": 26751160320,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-ufcoco-round1",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.2712493080034619,
+   "cpu_total": 0.435117531,
+   "eval_total": 0.11354176599706989,
+   "peak_rss_mb": 265.715712,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:40:19.301638+00:00",
+   "host_cpu_percent_median": 23.3,
+   "min_available_ram": 26640146432,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-hotcoco-round1",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.5437134989988408,
+   "cpu_total": 0.976492186,
+   "eval_total": 0.14638371199544054,
+   "peak_rss_mb": 432.193536,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:40:20.387747+00:00",
+   "host_cpu_percent_median": 24.8,
+   "min_available_ram": 26700931072,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-faster-round1",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 7.040881381006329,
+   "cpu_total": 11.197471297,
+   "eval_total": 3.1895922780022374,
+   "peak_rss_mb": 1823.1296,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "21fd0e2de4544746",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:40:21.770504+00:00",
+   "host_cpu_percent_median": 20.3,
+   "min_available_ram": 25621827584,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-pycocotools-round1",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 49.83140425399324,
+   "cpu_total": 49.786546904,
+   "eval_total": 45.93002381799306,
+   "peak_rss_mb": 1971.519488,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:40:30.119315+00:00",
+   "host_cpu_percent_median": 22.7,
+   "min_available_ram": 24111284224,
+   "swap_in_delta": 167936,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-pycocotools-round2",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 49.40153880400612,
+   "cpu_total": 49.398886579,
+   "eval_total": 45.36435583900311,
+   "peak_rss_mb": 1972.240384,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:41:21.652681+00:00",
+   "host_cpu_percent_median": 19.2,
+   "min_available_ram": 22630277120,
+   "swap_in_delta": 135168,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-faster-round2",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 7.324918778002029,
+   "cpu_total": 11.544996011,
+   "eval_total": 3.3121964589954587,
+   "peak_rss_mb": 1823.133696,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "21fd0e2de4544746",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:42:12.691688+00:00",
+   "host_cpu_percent_median": 25.299999999999997,
+   "min_available_ram": 23437656064,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-hotcoco-round2",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.5799740760121495,
+   "cpu_total": 1.034840261,
+   "eval_total": 0.14982723401044495,
+   "peak_rss_mb": 431.955968,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:42:21.355284+00:00",
+   "host_cpu_percent_median": 25.35,
+   "min_available_ram": 24443146240,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-ufcoco-round2",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.2835064519968,
+   "cpu_total": 0.44973239,
+   "eval_total": 0.11958247199800098,
+   "peak_rss_mb": 265.662464,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:42:22.797000+00:00",
+   "host_cpu_percent_median": 21.6,
+   "min_available_ram": 24539406336,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-ufcoco-round3",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.3173795529946801,
+   "cpu_total": 0.5089337270000001,
+   "eval_total": 0.12636869499692693,
+   "peak_rss_mb": 265.85088,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:42:23.886272+00:00",
+   "host_cpu_percent_median": 19.0,
+   "min_available_ram": 24740036608,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-hotcoco-round3",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.5667449399916222,
+   "cpu_total": 1.011675804,
+   "eval_total": 0.14886438499524957,
+   "peak_rss_mb": 431.824896,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:42:25.019973+00:00",
+   "host_cpu_percent_median": 23.1,
+   "min_available_ram": 24646352896,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-faster-round3",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 7.803705079997599,
+   "cpu_total": 12.067044062,
+   "eval_total": 3.749786681000842,
+   "peak_rss_mb": 1824.108544,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "21fd0e2de4544746",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:42:26.447055+00:00",
+   "host_cpu_percent_median": 34.7,
+   "min_available_ram": 22714978304,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-pycocotools-round3",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 50.873670159999165,
+   "cpu_total": 50.82383805,
+   "eval_total": 46.65724286999466,
+   "peak_rss_mb": 1971.777536,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:42:35.713574+00:00",
+   "host_cpu_percent_median": 23.3,
+   "min_available_ram": 23213756416,
+   "swap_in_delta": 1785856,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-pycocotools-round4",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 79.12265419700998,
+   "cpu_total": 69.91673967,
+   "eval_total": 74.967680217007,
+   "peak_rss_mb": 1971.515392,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:43:28.396041+00:00",
+   "host_cpu_percent_median": 98.3,
+   "min_available_ram": 19637678080,
+   "swap_in_delta": 53248,
+   "swap_out_delta": 102400
+  },
+  {
+   "name": "bbox-files-t2-faster-round4",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 18.154926588009403,
+   "cpu_total": 16.091612856,
+   "eval_total": 8.85458213101083,
+   "peak_rss_mb": 1824.0512,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "21fd0e2de4544746",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:44:51.116360+00:00",
+   "host_cpu_percent_median": 100.0,
+   "min_available_ram": 20956155904,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-hotcoco-round4",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 1.4062609080065158,
+   "cpu_total": 1.700942167,
+   "eval_total": 0.3245606310010771,
+   "peak_rss_mb": 431.304704,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:45:11.548467+00:00",
+   "host_cpu_percent_median": 98.4,
+   "min_available_ram": 22642761728,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-ufcoco-round4",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.9541080060080276,
+   "cpu_total": 0.8234290590000001,
+   "eval_total": 0.38559443000121973,
+   "peak_rss_mb": 265.596928,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:45:14.423642+00:00",
+   "host_cpu_percent_median": 99.2,
+   "min_available_ram": 22088093696,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-ufcoco-round5",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.8881421569967642,
+   "cpu_total": 0.828132202,
+   "eval_total": 0.35780556999816326,
+   "peak_rss_mb": 265.375744,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:45:16.803627+00:00",
+   "host_cpu_percent_median": 99.2,
+   "min_available_ram": 22643847168,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-hotcoco-round5",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 2.1865620050011785,
+   "cpu_total": 1.6574397989999998,
+   "eval_total": 0.39929845800361363,
+   "peak_rss_mb": 432.730112,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:45:19.052710+00:00",
+   "host_cpu_percent_median": 100.0,
+   "min_available_ram": 22729195520,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-faster-round5",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 14.219732620003924,
+   "cpu_total": 15.802804991,
+   "eval_total": 6.097012503996666,
+   "peak_rss_mb": 1823.686656,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "21fd0e2de4544746",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:45:22.824510+00:00",
+   "host_cpu_percent_median": 100.0,
+   "min_available_ram": 20894851072,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "bbox-files-t2-pycocotools-round5",
+   "task": "bbox",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 99.8097203939833,
+   "cpu_total": 89.51296276699999,
+   "eval_total": 93.33013985099387,
+   "peak_rss_mb": 1971.26144,
+   "stats": [
+    0.4081073391795104,
+    0.5687592778263509,
+    0.44323951427632285,
+    0.2119136655125249,
+    0.44836754939820017,
+    0.5886222761338143,
+    0.33090511760206226,
+    0.5501953212167455,
+    0.6048265484847889,
+    0.3716746836772515,
+    0.6716846757109951,
+    0.7903349948597258
+   ],
+   "digests": {
+    "precision": "3301119865a9510a",
+    "recall": "fbcb1dc9f009839e",
+    "scores": "d7f0942b19ce28a3"
+   },
+   "started_utc": "2027-01-02T02:45:39.361520+00:00",
+   "host_cpu_percent_median": 99.2,
+   "min_available_ram": 19257131008,
+   "swap_in_delta": 61440,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t1-pycocotools-oracle",
+   "task": "segm",
+   "mode": "files",
+   "threads": 1,
+   "impl": "pycocotools",
+   "label": "oracle",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 66.1535430110016,
+   "cpu_total": 66.093681016,
+   "eval_total": 61.78116447100183,
+   "peak_rss_mb": 2244.03456,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:48:51.130317+00:00",
+   "host_cpu_percent_median": 61.7,
+   "min_available_ram": 20310917120,
+   "swap_in_delta": 8192,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-pycocotools-warmup",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 63.98394974999246,
+   "cpu_total": 60.893159254,
+   "eval_total": 54.98614570499922,
+   "peak_rss_mb": 2243.510272,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:49:59.509216+00:00",
+   "host_cpu_percent_median": 33.3,
+   "min_available_ram": 21748944896,
+   "swap_in_delta": 12288,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-faster-warmup",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 16.186343741006567,
+   "cpu_total": 22.329450658,
+   "eval_total": 12.08607992400357,
+   "peak_rss_mb": 2693.296128,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "e5951539ee4df1fc",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:51:05.531778+00:00",
+   "host_cpu_percent_median": 19.3,
+   "min_available_ram": 23131549696,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-hotcoco-warmup",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 1.2840533640046488,
+   "cpu_total": 2.38330524,
+   "eval_total": 0.6150595330036595,
+   "peak_rss_mb": 611.577856,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:51:23.662072+00:00",
+   "host_cpu_percent_median": 24.25,
+   "min_available_ram": 25189990400,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-ufcoco-warmup",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 0.8558046729885973,
+   "cpu_total": 1.46585819,
+   "eval_total": 0.5294552149935043,
+   "peak_rss_mb": 571.1872,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:51:26.055354+00:00",
+   "host_cpu_percent_median": 19.6,
+   "min_available_ram": 25153912832,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-pycocotools-round0",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 52.71076010700199,
+   "cpu_total": 52.708673006,
+   "eval_total": 48.50797934900038,
+   "peak_rss_mb": 2244.325376,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:51:27.986925+00:00",
+   "host_cpu_percent_median": 19.2,
+   "min_available_ram": 22553382912,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-faster-round0",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 15.995303184994555,
+   "cpu_total": 21.985172487,
+   "eval_total": 11.875175567991391,
+   "peak_rss_mb": 2693.689344,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "e5951539ee4df1fc",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:52:22.378009+00:00",
+   "host_cpu_percent_median": 11.8,
+   "min_available_ram": 23641288704,
+   "swap_in_delta": 12288,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-hotcoco-round0",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 1.271641487001034,
+   "cpu_total": 2.368977552,
+   "eval_total": 0.6036128689956968,
+   "peak_rss_mb": 611.590144,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:52:40.070009+00:00",
+   "host_cpu_percent_median": 17.5,
+   "min_available_ram": 25470140416,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-ufcoco-round0",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.8842980589906801,
+   "cpu_total": 1.501595188,
+   "eval_total": 0.5267149699939182,
+   "peak_rss_mb": 571.273216,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:52:42.196076+00:00",
+   "host_cpu_percent_median": 24.4,
+   "min_available_ram": 25551900672,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-ufcoco-round1",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.8666359619892319,
+   "cpu_total": 1.476174393,
+   "eval_total": 0.5267576949918293,
+   "peak_rss_mb": 571.346944,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:52:43.918036+00:00",
+   "host_cpu_percent_median": 13.649999999999999,
+   "min_available_ram": 25580834816,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-hotcoco-round1",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 1.2841931019938784,
+   "cpu_total": 2.400142954,
+   "eval_total": 0.6180208790028701,
+   "peak_rss_mb": 611.766272,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:52:45.603088+00:00",
+   "host_cpu_percent_median": 17.55,
+   "min_available_ram": 25559506944,
+   "swap_in_delta": 16384,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-faster-round1",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 16.104676932001894,
+   "cpu_total": 22.137038685,
+   "eval_total": 11.98730358400644,
+   "peak_rss_mb": 2693.28384,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "e5951539ee4df1fc",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:52:47.726520+00:00",
+   "host_cpu_percent_median": 11.6,
+   "min_available_ram": 23204921344,
+   "swap_in_delta": 12288,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-pycocotools-round1",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 51.70698949199141,
+   "cpu_total": 51.702087092,
+   "eval_total": 47.59150851299637,
+   "peak_rss_mb": 2244.243456,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:53:05.481345+00:00",
+   "host_cpu_percent_median": 11.6,
+   "min_available_ram": 23279603712,
+   "swap_in_delta": 28672,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-pycocotools-round2",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 51.028836751997005,
+   "cpu_total": 51.02294171,
+   "eval_total": 46.94901173199469,
+   "peak_rss_mb": 2244.472832,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:53:58.873198+00:00",
+   "host_cpu_percent_median": 10.8,
+   "min_available_ram": 23682310144,
+   "swap_in_delta": 57344,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-faster-round2",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 16.1528201359979,
+   "cpu_total": 22.158791382,
+   "eval_total": 12.05065623200062,
+   "peak_rss_mb": 2692.984832,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "e5951539ee4df1fc",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:54:51.739263+00:00",
+   "host_cpu_percent_median": 11.7,
+   "min_available_ram": 22942232576,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-hotcoco-round2",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 1.3243842649972066,
+   "cpu_total": 2.46598264,
+   "eval_total": 0.635720065991336,
+   "peak_rss_mb": 611.06176,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:55:09.636362+00:00",
+   "host_cpu_percent_median": 26.7,
+   "min_available_ram": 25225379840,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-ufcoco-round2",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.871710813989921,
+   "cpu_total": 1.4995715589999998,
+   "eval_total": 0.5385976859906805,
+   "peak_rss_mb": 571.531264,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:55:11.834527+00:00",
+   "host_cpu_percent_median": 25.3,
+   "min_available_ram": 25237221376,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-ufcoco-round3",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.8799401680080337,
+   "cpu_total": 1.498963613,
+   "eval_total": 0.5396348590074922,
+   "peak_rss_mb": 571.142144,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:55:13.565843+00:00",
+   "host_cpu_percent_median": 28.9,
+   "min_available_ram": 24582524928,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-hotcoco-round3",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 1.331855980992259,
+   "cpu_total": 2.463071818,
+   "eval_total": 0.6399973789957585,
+   "peak_rss_mb": 610.967552,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:55:15.298261+00:00",
+   "host_cpu_percent_median": 26.7,
+   "min_available_ram": 25043603456,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-faster-round3",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 16.146639552003762,
+   "cpu_total": 22.135586089,
+   "eval_total": 11.99065530000371,
+   "peak_rss_mb": 2692.788224,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "e5951539ee4df1fc",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:55:17.532193+00:00",
+   "host_cpu_percent_median": 11.8,
+   "min_available_ram": 23178567680,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-pycocotools-round3",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 51.46042176600167,
+   "cpu_total": 51.457108306,
+   "eval_total": 47.344575093004096,
+   "peak_rss_mb": 2244.513792,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:55:35.334039+00:00",
+   "host_cpu_percent_median": 11.6,
+   "min_available_ram": 23326908416,
+   "swap_in_delta": 49152,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-pycocotools-round4",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 54.77962959899014,
+   "cpu_total": 54.776051319000004,
+   "eval_total": 50.583863081992604,
+   "peak_rss_mb": 2244.235264,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:56:28.591979+00:00",
+   "host_cpu_percent_median": 23.5,
+   "min_available_ram": 23377612800,
+   "swap_in_delta": 24576,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-faster-round4",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 17.196072884995374,
+   "cpu_total": 23.209702139999997,
+   "eval_total": 12.667963613996108,
+   "peak_rss_mb": 2693.689344,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "e5951539ee4df1fc",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:57:25.163670+00:00",
+   "host_cpu_percent_median": 18.2,
+   "min_available_ram": 23227830272,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-hotcoco-round4",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 1.3657401730088168,
+   "cpu_total": 2.5419500999999998,
+   "eval_total": 0.6335180100068101,
+   "peak_rss_mb": 610.77504,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:57:44.098199+00:00",
+   "host_cpu_percent_median": 22.9,
+   "min_available_ram": 25295208448,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-ufcoco-round4",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.8982103700036532,
+   "cpu_total": 1.531854788,
+   "eval_total": 0.5519898269994883,
+   "peak_rss_mb": 571.215872,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:57:46.342684+00:00",
+   "host_cpu_percent_median": 20.2,
+   "min_available_ram": 25474596864,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-ufcoco-round5",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.8829665480006952,
+   "cpu_total": 1.516698573,
+   "eval_total": 0.5463401820015861,
+   "peak_rss_mb": 571.367424,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:57:48.086688+00:00",
+   "host_cpu_percent_median": 17.5,
+   "min_available_ram": 25524695040,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-hotcoco-round5",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 1.4025205669968273,
+   "cpu_total": 2.5773351570000003,
+   "eval_total": 0.6645366869997815,
+   "peak_rss_mb": 610.52928,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:57:49.830005+00:00",
+   "host_cpu_percent_median": 25.65,
+   "min_available_ram": 24980189184,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-faster-round5",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 17.0182823030118,
+   "cpu_total": 23.031440717,
+   "eval_total": 12.613661669005523,
+   "peak_rss_mb": 2693.595136,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "e5951539ee4df1fc",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:57:52.104799+00:00",
+   "host_cpu_percent_median": 16.7,
+   "min_available_ram": 23656112128,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "segm-files-t2-pycocotools-round5",
+   "task": "segm",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 53.55303317900689,
+   "cpu_total": 53.549948568999994,
+   "eval_total": 49.2747761730061,
+   "peak_rss_mb": 2244.419584,
+   "stats": [
+    0.3436595380932048,
+    0.5385525392988464,
+    0.3644561943722224,
+    0.14920930726509513,
+    0.38233001176124254,
+    0.5217235966750563,
+    0.29347661900258953,
+    0.4642012251982567,
+    0.49898527290264416,
+    0.2738044950465343,
+    0.5608445107429896,
+    0.702358022024834
+   ],
+   "digests": {
+    "precision": "91fd10baa35f91af",
+    "recall": "c6b629ae39352057",
+    "scores": "c2101caf3eb9e2dd"
+   },
+   "started_utc": "2027-01-02T02:58:10.836432+00:00",
+   "host_cpu_percent_median": 14.2,
+   "min_available_ram": 23992070144,
+   "swap_in_delta": 16384,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t1-pycocotools-oracle",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 1,
+   "impl": "pycocotools",
+   "label": "oracle",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 11.192131192008674,
+   "cpu_total": 11.19055884,
+   "eval_total": 7.608925622000243,
+   "peak_rss_mb": 618.192896,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T02:59:11.483694+00:00",
+   "host_cpu_percent_median": 36.9,
+   "min_available_ram": 24082698240,
+   "swap_in_delta": 4096,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-pycocotools-warmup",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 10.983080493999296,
+   "cpu_total": 10.980897532,
+   "eval_total": 7.420783426001435,
+   "peak_rss_mb": 618.377216,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T02:59:23.773730+00:00",
+   "host_cpu_percent_median": 24.4,
+   "min_available_ram": 24723066880,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-faster-warmup",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 4.705889176002529,
+   "cpu_total": 4.870141184,
+   "eval_total": 1.3603335250008968,
+   "peak_rss_mb": 617.132032,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T02:59:35.730778+00:00",
+   "host_cpu_percent_median": 23.1,
+   "min_available_ram": 25716387840,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-hotcoco-warmup",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 0.38330278400098905,
+   "cpu_total": 0.7058582219999999,
+   "eval_total": 0.07856310499482788,
+   "peak_rss_mb": 179.412992,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T02:59:41.360452+00:00",
+   "host_cpu_percent_median": 19.2,
+   "min_available_ram": 26228842496,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-ufcoco-warmup",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "warmup",
+   "diagnostic": true,
+   "returncode": 0,
+   "wall_total": 0.19653574099356774,
+   "cpu_total": 0.282384362,
+   "eval_total": 0.07599816199945053,
+   "peak_rss_mb": 246.923264,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T02:59:42.536860+00:00",
+   "host_cpu_percent_median": 19.0,
+   "min_available_ram": 26164228096,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-pycocotools-round0",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 10.805853888006823,
+   "cpu_total": 10.792652508,
+   "eval_total": 7.46241029301018,
+   "peak_rss_mb": 618.02496,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T02:59:43.511569+00:00",
+   "host_cpu_percent_median": 23.7,
+   "min_available_ram": 24904761344,
+   "swap_in_delta": 8192,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-faster-round0",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 4.796258138005214,
+   "cpu_total": 4.969302796,
+   "eval_total": 1.3964479180067428,
+   "peak_rss_mb": 617.291776,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T02:59:55.333578+00:00",
+   "host_cpu_percent_median": 28.700000000000003,
+   "min_available_ram": 25052684288,
+   "swap_in_delta": 28672,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-hotcoco-round0",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.4136219270149013,
+   "cpu_total": 0.765781993,
+   "eval_total": 0.08571312001004117,
+   "peak_rss_mb": 179.593216,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:01.063398+00:00",
+   "host_cpu_percent_median": 28.3,
+   "min_available_ram": 25637646336,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-ufcoco-round0",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round0",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.19694927198725054,
+   "cpu_total": 0.28061961599999996,
+   "eval_total": 0.07713989599142224,
+   "peak_rss_mb": 246.935552,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:02.273364+00:00",
+   "host_cpu_percent_median": 24.6,
+   "min_available_ram": 25063366656,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-ufcoco-round1",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.19630326100013917,
+   "cpu_total": 0.28096444,
+   "eval_total": 0.07419681499595754,
+   "peak_rss_mb": 246.726656,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:03.246310+00:00",
+   "host_cpu_percent_median": 17.4,
+   "min_available_ram": 25051885568,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-hotcoco-round1",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.37758250299521023,
+   "cpu_total": 0.690368752,
+   "eval_total": 0.08056370799749857,
+   "peak_rss_mb": 179.724288,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:04.221074+00:00",
+   "host_cpu_percent_median": 23.5,
+   "min_available_ram": 25141854208,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-faster-round1",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 4.809971315007715,
+   "cpu_total": 5.006943221,
+   "eval_total": 1.4036961820020224,
+   "peak_rss_mb": 617.115648,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:05.395155+00:00",
+   "host_cpu_percent_median": 23.0,
+   "min_available_ram": 24248635392,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-pycocotools-round1",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round1",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 10.769886284993845,
+   "cpu_total": 10.769335679000001,
+   "eval_total": 7.3492374639972695,
+   "peak_rss_mb": 618.22976,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:11.127186+00:00",
+   "host_cpu_percent_median": 22.7,
+   "min_available_ram": 24412123136,
+   "swap_in_delta": 8192,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-pycocotools-round2",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 10.362961200989957,
+   "cpu_total": 10.361559827,
+   "eval_total": 7.0696745429959265,
+   "peak_rss_mb": 618.377216,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:22.852138+00:00",
+   "host_cpu_percent_median": 15.2,
+   "min_available_ram": 25151500288,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-faster-round2",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 4.611508428999514,
+   "cpu_total": 4.783631831,
+   "eval_total": 1.3271793870007969,
+   "peak_rss_mb": 617.24672,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:34.166458+00:00",
+   "host_cpu_percent_median": 15.3,
+   "min_available_ram": 25153142784,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-hotcoco-round2",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.3808310089953011,
+   "cpu_total": 0.695086542,
+   "eval_total": 0.07975640700169606,
+   "peak_rss_mb": 179.625984,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:39.696061+00:00",
+   "host_cpu_percent_median": 14.0,
+   "min_available_ram": 25828671488,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-ufcoco-round2",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round2",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.1962294740078505,
+   "cpu_total": 0.279589967,
+   "eval_total": 0.07461402100307168,
+   "peak_rss_mb": 247.05024,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:40.839957+00:00",
+   "host_cpu_percent_median": 11.1,
+   "min_available_ram": 25854816256,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-ufcoco-round3",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.20106959500117227,
+   "cpu_total": 0.284982303,
+   "eval_total": 0.07424850900133606,
+   "peak_rss_mb": 246.980608,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:41.783886+00:00",
+   "host_cpu_percent_median": 10.5,
+   "min_available_ram": 25957060608,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-hotcoco-round3",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.3696192190036527,
+   "cpu_total": 0.6833112889999999,
+   "eval_total": 0.07974632200057385,
+   "peak_rss_mb": 179.69152,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:42.727793+00:00",
+   "host_cpu_percent_median": 17.5,
+   "min_available_ram": 25665839104,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-faster-round3",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 4.552706431997649,
+   "cpu_total": 4.719547417,
+   "eval_total": 1.2953219459959655,
+   "peak_rss_mb": 617.136128,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:43.873504+00:00",
+   "host_cpu_percent_median": 13.8,
+   "min_available_ram": 24904736768,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-pycocotools-round3",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round3",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 10.325857613999688,
+   "cpu_total": 10.309322522,
+   "eval_total": 7.051946241001133,
+   "peak_rss_mb": 618.524672,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:00:49.319978+00:00",
+   "host_cpu_percent_median": 14.0,
+   "min_available_ram": 25237704704,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-pycocotools-round4",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 10.435248694004258,
+   "cpu_total": 10.434220346,
+   "eval_total": 7.198665162002726,
+   "peak_rss_mb": 618.303488,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:00.588673+00:00",
+   "host_cpu_percent_median": 14.2,
+   "min_available_ram": 25163673600,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-faster-round4",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 4.54577664899989,
+   "cpu_total": 4.7271494789999995,
+   "eval_total": 1.308651554005337,
+   "peak_rss_mb": 617.254912,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:11.951593+00:00",
+   "host_cpu_percent_median": 14.2,
+   "min_available_ram": 25548763136,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-hotcoco-round4",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.4175249209947651,
+   "cpu_total": 0.760522389,
+   "eval_total": 0.08628521399805322,
+   "peak_rss_mb": 179.675136,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:17.448711+00:00",
+   "host_cpu_percent_median": 24.2,
+   "min_available_ram": 25349500928,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-ufcoco-round4",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round4",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.19953049298783299,
+   "cpu_total": 0.282846737,
+   "eval_total": 0.07650815199303906,
+   "peak_rss_mb": 247.005184,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:18.664660+00:00",
+   "host_cpu_percent_median": 21.7,
+   "min_available_ram": 25272893440,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-ufcoco-round5",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "ufcoco",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.19949541299865814,
+   "cpu_total": 0.285465871,
+   "eval_total": 0.07580589499411872,
+   "peak_rss_mb": 246.8864,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:19.643237+00:00",
+   "host_cpu_percent_median": 23.1,
+   "min_available_ram": 25278816256,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-hotcoco-round5",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "hotcoco",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 0.3722545760101639,
+   "cpu_total": 0.6852592319999999,
+   "eval_total": 0.08254143400699832,
+   "peak_rss_mb": 179.83488,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:20.622298+00:00",
+   "host_cpu_percent_median": 23.1,
+   "min_available_ram": 25385574400,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-faster-round5",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "faster",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 4.7859198130172445,
+   "cpu_total": 4.966882172,
+   "eval_total": 1.401457994012162,
+   "peak_rss_mb": 617.312256,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:21.805965+00:00",
+   "host_cpu_percent_median": 30.55,
+   "min_available_ram": 24794533888,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  },
+  {
+   "name": "keypoints-files-t2-pycocotools-round5",
+   "task": "keypoints",
+   "mode": "files",
+   "threads": 2,
+   "impl": "pycocotools",
+   "label": "round5",
+   "diagnostic": false,
+   "returncode": 0,
+   "stable_digests": true,
+   "wall_total": 11.032646911000484,
+   "cpu_total": 11.024787257,
+   "eval_total": 7.727774649996718,
+   "peak_rss_mb": 618.033152,
+   "stats": [
+    0.5638424803359239,
+    0.8196351834130865,
+    0.6089962809874976,
+    0.4897993433730227,
+    0.682574551089035,
+    0.6315963476070529,
+    0.8765743073047859,
+    0.676794710327456,
+    0.5475279978148048,
+    0.7487179487179488
+   ],
+   "digests": {
+    "precision": "1de2eae8c54a8c87",
+    "recall": "ecb41c9ed31cacee",
+    "scores": "8bc12df8da30fb4b"
+   },
+   "started_utc": "2027-01-02T03:01:27.542752+00:00",
+   "host_cpu_percent_median": 33.6,
+   "min_available_ram": 23576092672,
+   "swap_in_delta": 0,
+   "swap_out_delta": 0
+  }
+ ],
+ "parameters": {
+  "bbox": {
+   "maxDets": [
+    1,
+    10,
+    100
+   ],
+   "useCats": 1,
+   "iouThrs": [
+    0.5,
+    0.55,
+    0.6,
+    0.65,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.8999999999999999,
+    0.95
+   ],
+   "recThrs": [
+    0.0,
+    0.01,
+    0.02,
+    0.03,
+    0.04,
+    0.05,
+    0.06,
+    0.07,
+    0.08,
+    0.09,
+    0.1,
+    0.11,
+    0.12,
+    0.13,
+    0.14,
+    0.15,
+    0.16,
+    0.17,
+    0.18,
+    0.19,
+    0.2,
+    0.21,
+    0.22,
+    0.23,
+    0.24,
+    0.25,
+    0.26,
+    0.27,
+    0.28,
+    0.29,
+    0.3,
+    0.31,
+    0.32,
+    0.33,
+    0.34,
+    0.35000000000000003,
+    0.36,
+    0.37,
+    0.38,
+    0.39,
+    0.4,
+    0.41000000000000003,
+    0.42,
+    0.43,
+    0.44,
+    0.45,
+    0.46,
+    0.47000000000000003,
+    0.48,
+    0.49,
+    0.5,
+    0.51,
+    0.52,
+    0.53,
+    0.54,
+    0.55,
+    0.56,
+    0.5700000000000001,
+    0.58,
+    0.59,
+    0.6,
+    0.61,
+    0.62,
+    0.63,
+    0.64,
+    0.65,
+    0.66,
+    0.67,
+    0.68,
+    0.6900000000000001,
+    0.7000000000000001,
+    0.71,
+    0.72,
+    0.73,
+    0.74,
+    0.75,
+    0.76,
+    0.77,
+    0.78,
+    0.79,
+    0.8,
+    0.81,
+    0.8200000000000001,
+    0.8300000000000001,
+    0.84,
+    0.85,
+    0.86,
+    0.87,
+    0.88,
+    0.89,
+    0.9,
+    0.91,
+    0.92,
+    0.93,
+    0.9400000000000001,
+    0.9500000000000001,
+    0.96,
+    0.97,
+    0.98,
+    0.99,
+    1.0
+   ],
+   "areaRng": [
+    [
+     0.0,
+     10000000000.0
+    ],
+    [
+     0.0,
+     1024.0
+    ],
+    [
+     1024.0,
+     9216.0
+    ],
+    [
+     9216.0,
+     10000000000.0
+    ]
+   ]
+  },
+  "segm": {
+   "maxDets": [
+    1,
+    10,
+    100
+   ],
+   "useCats": 1,
+   "iouThrs": [
+    0.5,
+    0.55,
+    0.6,
+    0.65,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.8999999999999999,
+    0.95
+   ],
+   "recThrs": [
+    0.0,
+    0.01,
+    0.02,
+    0.03,
+    0.04,
+    0.05,
+    0.06,
+    0.07,
+    0.08,
+    0.09,
+    0.1,
+    0.11,
+    0.12,
+    0.13,
+    0.14,
+    0.15,
+    0.16,
+    0.17,
+    0.18,
+    0.19,
+    0.2,
+    0.21,
+    0.22,
+    0.23,
+    0.24,
+    0.25,
+    0.26,
+    0.27,
+    0.28,
+    0.29,
+    0.3,
+    0.31,
+    0.32,
+    0.33,
+    0.34,
+    0.35000000000000003,
+    0.36,
+    0.37,
+    0.38,
+    0.39,
+    0.4,
+    0.41000000000000003,
+    0.42,
+    0.43,
+    0.44,
+    0.45,
+    0.46,
+    0.47000000000000003,
+    0.48,
+    0.49,
+    0.5,
+    0.51,
+    0.52,
+    0.53,
+    0.54,
+    0.55,
+    0.56,
+    0.5700000000000001,
+    0.58,
+    0.59,
+    0.6,
+    0.61,
+    0.62,
+    0.63,
+    0.64,
+    0.65,
+    0.66,
+    0.67,
+    0.68,
+    0.6900000000000001,
+    0.7000000000000001,
+    0.71,
+    0.72,
+    0.73,
+    0.74,
+    0.75,
+    0.76,
+    0.77,
+    0.78,
+    0.79,
+    0.8,
+    0.81,
+    0.8200000000000001,
+    0.8300000000000001,
+    0.84,
+    0.85,
+    0.86,
+    0.87,
+    0.88,
+    0.89,
+    0.9,
+    0.91,
+    0.92,
+    0.93,
+    0.9400000000000001,
+    0.9500000000000001,
+    0.96,
+    0.97,
+    0.98,
+    0.99,
+    1.0
+   ],
+   "areaRng": [
+    [
+     0.0,
+     10000000000.0
+    ],
+    [
+     0.0,
+     1024.0
+    ],
+    [
+     1024.0,
+     9216.0
+    ],
+    [
+     9216.0,
+     10000000000.0
+    ]
+   ]
+  },
+  "keypoints": {
+   "maxDets": [
+    20
+   ],
+   "useCats": 1,
+   "iouThrs": [
+    0.5,
+    0.55,
+    0.6,
+    0.65,
+    0.7,
+    0.75,
+    0.8,
+    0.85,
+    0.8999999999999999,
+    0.95
+   ],
+   "recThrs": [
+    0.0,
+    0.01,
+    0.02,
+    0.03,
+    0.04,
+    0.05,
+    0.06,
+    0.07,
+    0.08,
+    0.09,
+    0.1,
+    0.11,
+    0.12,
+    0.13,
+    0.14,
+    0.15,
+    0.16,
+    0.17,
+    0.18,
+    0.19,
+    0.2,
+    0.21,
+    0.22,
+    0.23,
+    0.24,
+    0.25,
+    0.26,
+    0.27,
+    0.28,
+    0.29,
+    0.3,
+    0.31,
+    0.32,
+    0.33,
+    0.34,
+    0.35000000000000003,
+    0.36,
+    0.37,
+    0.38,
+    0.39,
+    0.4,
+    0.41000000000000003,
+    0.42,
+    0.43,
+    0.44,
+    0.45,
+    0.46,
+    0.47000000000000003,
+    0.48,
+    0.49,
+    0.5,
+    0.51,
+    0.52,
+    0.53,
+    0.54,
+    0.55,
+    0.56,
+    0.5700000000000001,
+    0.58,
+    0.59,
+    0.6,
+    0.61,
+    0.62,
+    0.63,
+    0.64,
+    0.65,
+    0.66,
+    0.67,
+    0.68,
+    0.6900000000000001,
+    0.7000000000000001,
+    0.71,
+    0.72,
+    0.73,
+    0.74,
+    0.75,
+    0.76,
+    0.77,
+    0.78,
+    0.79,
+    0.8,
+    0.81,
+    0.8200000000000001,
+    0.8300000000000001,
+    0.84,
+    0.85,
+    0.86,
+    0.87,
+    0.88,
+    0.89,
+    0.9,
+    0.91,
+    0.92,
+    0.93,
+    0.9400000000000001,
+    0.9500000000000001,
+    0.96,
+    0.97,
+    0.98,
+    0.99,
+    1.0
+   ],
+   "areaRng": [
+    [
+     0.0,
+     10000000000.0
+    ],
+    [
+     1024.0,
+     9216.0
+    ],
+    [
+     9216.0,
+     10000000000.0
+    ]
+   ]
+  }
+ },
+ "raw_results_sha256": "6c31ced30886004c2f09d5a9e035003cba85fd3180362437b929dc17120143d2"
+}

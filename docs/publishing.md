@@ -56,10 +56,13 @@ gh workflow run release.yml --ref main -f publish=false
 ```
 
 Branches named `release/**` also build automatically without uploading. Download
-the tested wheels from the run's `distribution-*` artifacts and install with:
+the tested wheels from the run's `distribution-*` artifacts into `dist/`.
+In a fresh environment, install NumPy first and restrict the evaluator
+install to that directory. Substitute the candidate version for 0.1.21.
 
 ```bash
-python -m pip install --only-binary=ultrafast-pycocotools \
+python -m pip install numpy
+python -m pip install --no-index --only-binary=ultrafast-pycocotools \
   --find-links=dist ultrafast-pycocotools==0.1.21
 ```
 
@@ -122,6 +125,65 @@ Create it right after the upload succeeds, on the same tag:
    newest version stays marked as latest.
 4. Confirm with `gh release list` that every `v*` tag published to PyPI has a
    release.
+
+## Verify the published artifacts
+
+For 0.1.21 the [publication run](https://github.com/developer0hye/ultrafast-pycocotools/actions/runs/53169100455)
+tested 45 wheels and one source archive. All 46 downloads matched the
+workflow checksums, PyPI file digests and published attestation subjects.
+The [GitHub release](https://github.com/developer0hye/ultrafast-pycocotools/releases/tag/v0.1.21)
+includes `SHA256SUMS` and `pypi-verification.json`. Fresh Linux x86-64 PyPI
+installs on CPython 3.12 and 3.15t passed mask round trips, concurrent
+calls and full COCO val2017 parity checks for all three tasks.
+
+To check the public file list and hashes against the tested artifacts for
+this release, run the following in a new directory. The script checks the
+filenames and content digests. It does not verify attestation signatures.
+
+```sh
+gh release download v0.1.21 -R developer0hye/ultrafast-pycocotools -p SHA256SUMS
+python3 - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+from urllib.request import urlopen
+
+expected = {}
+for line in Path("SHA256SUMS").read_text().splitlines():
+    digest, path = line.split()
+    name = Path(path.lstrip("*")).name
+    if name in expected:
+        raise SystemExit(f"duplicate entry for {name}")
+    expected[name] = digest
+with urlopen("https://pypi.org/pypi/ultrafast-pycocotools/0.1.21/json") as response:
+    files = json.load(response)["urls"]
+if len(expected) != 46 or len(files) != 46 or set(expected) != {f["filename"] for f in files}:
+    raise SystemExit("distribution set mismatch")
+for item in files:
+    name = item["filename"]
+    with urlopen(item["url"]) as response:
+        digest = hashlib.sha256(response.read()).hexdigest()
+    if not (digest == expected[name] == item["digests"]["sha256"]):
+        raise SystemExit(f"checksum mismatch for {name}")
+print(f"Verified {len(files)} distributions")
+PY
+```
+
+## conda-forge
+
+The [feedstock](https://github.com/conda-forge/ultrafast-pycocotools-feedstock)
+builds from the published source archive. Its packages have separate build
+identifiers and checksums. Update the recipe version, source SHA-256 and
+build number, then rerender and lint the feedstock. Check both regular
+and free-threaded builds before merging. Check that the channel index
+serves the version before announcing availability.
+
+[Feedstock PR #3](https://github.com/conda-forge/ultrafast-pycocotools-feedstock/pull/3)
+published 18 packages for 0.1.21. Each of `linux-64`, `osx-64` and `win-64`
+has Python 3.11, 3.12, 3.13, 3.14, 3.15 and free-threaded 3.15t builds.
+The final Linux check used two fresh environments resolved from conda-forge
+and compared all three tasks with the saved pycocotools arrays. See the
+[installation commands](../README.md#conda-forge) and [GIL check](../README.md#free-threaded-python).
 
 ## Release history
 
@@ -233,5 +295,9 @@ from the PyPI wheels.
 Version 0.1.21 adds free-threaded CPython 3.15t wheels on all five release
 platforms. Concurrent tests keep the reference extension in a separate process,
 check GIL state on import and after use, and compare full evaluation arrays.
-See [#47](https://github.com/developer0hye/ultrafast-pycocotools/pull/47) and
-[the independent-call benchmarks](benchmarks/free-threading.md).
+The [release PR](https://github.com/developer0hye/ultrafast-pycocotools/pull/48)
+also updates the locked serde dependencies and the pinned RF-DETR test
+environment. See the [independent-call benchmarks](benchmarks/free-threading.md)
+and the [published wheel comparison](benchmarks/i5-10400-v0121.md).
+The [subsequent optimisation measurements](benchmarks/evaluation-021.md)
+cover changes merged after this release.

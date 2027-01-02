@@ -1,5 +1,11 @@
 # Independent calls on CPython 3.15 and 3.15t
 
+[0.1.21](https://github.com/developer0hye/ultrafast-pycocotools/releases/tag/v0.1.21)
+ships the free-threaded support measured here. See the
+[installation and GIL check](../../README.md#free-threaded-python).
+This comparison uses the same extension source for both interpreters.
+The [later encoder changes](evaluation-021.md) were measured separately.
+
 Four Python threads encoding 256 independent masks took **17.2 ms on 3.15t**
 and **67.8 ms on 3.15** with two Rayon threads, a 3.94× throughput gain.
 A single plane stays on the calling thread. Free threading lets several such
