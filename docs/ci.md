@@ -3,58 +3,109 @@
 [Workflow runs](https://github.com/developer0hye/ultrafast-pycocotools/actions/workflows/ci.yml)
 are defined in [ci.yml](../.github/workflows/ci.yml).
 
-Every push and pull request runs the full test suite. Weekly and manual runs
-also check that a fresh source build still works with current dependencies.
-The upstream integration jobs live in
-[upstream-integrations.yml](../.github/workflows/upstream-integrations.yml):
-`ci.yml` calls them with pinned RF-DETR, Ultralytics and SAHI commits as part of the
-required `CI` status, and
-[upstream-canary.yml](../.github/workflows/upstream-canary.yml) calls them
-weekly with the latest upstream revisions. Both install the upstream project
-first and then replace its released ultrafast-pycocotools wheel with a build of
-this revision; `scripts/check_integration_build.py` fails the job if that
-replacement did not happen or the upstream revision no longer uses ultrafast.
-Actions are pinned to commit SHAs, and jobs have read-only repository access.
+The required **CI** job runs on pushes, pull requests, merge groups, a
+weekly schedule and manual dispatch. It requires the standard Python matrix,
+the free-threaded matrix, the Rust tests, the minimum Rust version check,
+the three downstream integration jobs and the paired performance checks.
+A failed, cancelled or skipped prerequisite fails this job. The separate
+[cargo-deny workflow](../.github/workflows/cargo-deny.yml) checks advisories
+against the locked Rust dependencies. Branch protection requires the current
+`CI` result on an up-to-date branch and also applies to administrators.
+Force pushes to `main` and deletion of `main` are disabled.
 
-| Check | Coverage |
-|---|---|
-| Linux | Python 3.9 / NumPy 1; Python 3.12 / NumPy 1 and 2; Python 3.14 / NumPy 2 |
-| macOS and Windows | Python 3.12 / NumPy 2 |
-| Rust core | Unit tests in debug and optimized release builds |
-| LVIS on every OS | Official 100-image example, bbox/segmentation full precision and recall arrays plus all 13 summary metrics; federated synthetic edge cases |
-| Scorer parity | Complete precision, recall, scores and stats arrays; bbox, segmentation and keypoints |
-| Edge cases and API | Crowds, tied scores, area boundaries, RLE/masks, query ordering, subclass overrides and diagnostics |
-| Determinism | Comparison across Rayon thread counts |
-| Reproduction | Fresh synthetic inputs, both in-memory and compact file loading, isolated backend processes, published hashes on the recorded reference environment |
-| RF-DETR integration | CPU job on RF-DETR `develop` with the `ufcoco` backend (roboflow/rf-detr#1449): this repository's adapter tests (bbox/segmentation metrics, lifecycle, two-rank Gloo merge) and RF-DETR's own COCO metric, evaluation-callback and trainer tests, with this revision replacing the released wheel |
-| Ultralytics integration | CPU job on the head of ultralytics/ultralytics#26101: YOLO26n detect/segment/pose validation on coco8 through Ultralytics' in-memory and file evaluation routes, with complete arrays, statistics and reported metrics compared to pycocotools, plus Ultralytics' own evaluator test. Datasets and weights are pinned by SHA-256 and Ultralytics runs offline |
-| SAHI integration | Job on SAHI 0.12.8, the release line that ships obss/sahi#1452: `sahi coco evaluate` with both backends on the bundled real COCO fixture (bbox and segmentation, `maxDets` 1/100/500, default, single and listed IoU thresholds, custom area ranges, empty results), with complete arrays, statistics, reported and exported metrics compared to pycocotools, plus SAHI's own backend parity tests. No model framework is installed |
-| Upstream canary | Weekly, non-blocking: the same three jobs against RF-DETR `develop`, the latest #26101 head and SAHI `main` |
-| Additional backend | Linux / Python 3.12 checks faster-coco-eval 1.8.0 on identical generated inputs; numerical agreement is distinct from byte identity |
-| Benchmark integrity | Changed inputs fail before scoring; one-ULP array changes fail; nested scaling subsets preserve input order and categories |
+## Standard CPython
 
-The source distribution is compiled on every platform; importing the native
-extension and reference package is mandatory before tests start. The bundled
-real COCO fixture is always tested. Three optional tests needing full local
-COCO files skip on hosted runners; the synthetic and bundled-fixture checks do
-not need GPUs. Every Python matrix job additionally downloads the official LVIS
-example JSON files (~5.5 MiB total), checks pinned SHA-256 hashes, and runs the
-LVIS tests against lvis 0.5.3. A failed download/hash check fails the job.
-No image files are downloaded. `lvis-test` dependencies are installed on all
-three operating systems, with Matplotlib using its noninteractive Agg backend. Logs and JUnit reports are retained for
-14 days, including on failure.
+Each entry builds the checked-out source, imports the extension and reference
+packages, and runs the Python suite. These are the development checks. The
+[release workflow](publishing.md#build-and-verify) installs and tests each
+of the 45 distribution wheels and builds from the source archive separately.
 
-The required **CI** check succeeds only when every Python matrix entry, both
-Rust builds, paired performance checks on Linux and macOS, and the RF-DETR, Ultralytics and SAHI integration jobs succeed. Failed, cancelled or skipped prerequisite jobs make that
-check fail. The `main` branch requires this check on an up-to-date commit;
-administrators are included in enforcement. Force pushes and branch deletion
-are disabled. Changes are tested on a branch before main is updated; pull requests use the
-same required check.
+| Runner | NumPy 1 | NumPy 2 |
+| --- | --- | --- |
+| Linux x86-64 | 3.8, 3.9, 3.12 | 3.12, 3.14 |
+| Linux ARM64 | 3.8 | 3.12 |
+| macOS Apple Silicon | 3.8 | 3.15 |
+| Windows x64 | — | 3.12 |
 
-This follows GitHub's [Python testing guidance](https://docs.github.com/en/actions/tutorials/build-and-test-code/python)
-and [required status-check protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches).
-Tests guard the covered behavior; they cannot prove the absence of every bug.
-New fixes should add a regression case that fails before the fix.
+- Python 3.8 uses pycocotools 2.0.7. Later versions use 2.0.11. On Apple
+  Silicon, `uv` provisions Python 3.8.20.
+- Tests cover COCO API behaviour, tied scores, crowds, area boundaries,
+  masks, custom grids, subclass overrides and determinism across Rayon
+  thread counts. The suite compares complete precision, recall, scores and
+  summary arrays. It uses the committed COCO subset and a checksum-verified
+  100-image LVIS example with `lvis==0.5.3`. Some optional tests require
+  full local annotations or additional packages.
+- NumPy 2 jobs on macOS and on Linux with Python 3.12 also
+  [compare the RLE of every COCO val2017 instance](../scripts/check_coco_masks.py)
+  with the reference after verifying the annotation file hash.
+- Each entry runs the [synthetic reproduction](reproducibility.md) in memory
+  and with compact file inputs. Jobs keep JUnit reports and reproduction logs
+  for 14 days, including on failure.
+- Linux x86-64 with Python 3.12 and NumPy 2 also checks published hashes
+  with NumPy 2.4.4, runs the faster-coco-eval 1.8.0 comparison and LVIS
+  protocol tests, and checks CPU tensor inputs with PyTorch 2.13.0.
+  The [README wheel comparison](benchmarks/i5-10400-v0121.md) has its own
+  package pins and workload.
+
+## Free-threaded CPython
+
+Three dedicated jobs run CPython 3.15t on Linux x86-64, Windows x64 and Apple
+Silicon with NumPy 2.5.5, pytest 9.0.2 and pycocotools 2.0.11. On Linux
+x86-64 the C reference builds with `-O3 -march=x86-64 -ffp-contract=off`
+to match the release reference arithmetic.
+
+The first check imports the extension in an isolated process without a GIL
+override. A reference extension can enable the GIL during ordinary test
+collection. To keep the concurrency test independent,
+[`test_free_threading.py`](../tests/test_free_threading.py) generates
+reference arrays and RLE bytes in a parent process and starts a clean
+child with runtime warnings treated as errors.
+
+Four workers share read-only inputs but each owns its evaluators. They
+test unaligned, reversed and broadcast mask views, batch metrics, file and
+dictionary loading, garbage collection and recovery after a failed conversion.
+The child checks the GIL before import, after import and during and after
+the workload. The suite compares precision, recall, scores and stats by
+shape, dtype and bytes. Concurrent mutation of shared inputs is unsupported.
+
+To repeat the checks with 3.15t, build this checkout in a fresh environment.
+On Linux x86-64 set the C flags above before installing pycocotools. Leave
+`PYTHON_GIL` and `-X gil` unset.
+
+```sh
+python -m pip install . numpy==2.5.5 pytest==9.0.2 pycocotools==2.0.11
+python -I -Werror::RuntimeWarning -c "import sys; assert not sys._is_gil_enabled(); import ultrafast_pycocotools; assert not sys._is_gil_enabled()"
+python -m pytest -q --strict-markers tests/test_free_threading.py
+```
+
+## Rust checks
+
+The Rust job tests `ufcoco-core` in debug and release builds and checks pose
+decimal conversion against its oracle in release mode. The MSRV job uses
+the `rust-version` in [Cargo.toml](../Cargo.toml) (currently 1.83) to run
+`cargo check --locked --workspace --all-targets` with Python 3.12.
+
+## Downstream integrations
+
+[The shared workflow](../.github/workflows/upstream-integrations.yml)
+installs each project and replaces the published evaluator with a build of
+the tested revision. [The build check](../scripts/check_integration_build.py)
+verifies the replacement. Required CI pins the revisions in
+[ci.yml](../.github/workflows/ci.yml).
+
+| Revision in required CI | Coverage |
+| --- | --- |
+| RF-DETR 1.14.3 (`d6a8ef5`) | The `ufcoco` backend for boxes and masks, metric lifecycle and two-rank Gloo merge, plus RF-DETR's own metric, callback and trainer tests. |
+| Ultralytics integration branch (`45f70fd`) | YOLO26n detection, segmentation and pose on coco8 using both memory and file routes. Checks full arrays and reported results against pycocotools and runs the upstream evaluator test. Weights and datasets have pinned hashes. |
+| SAHI 0.12.8 (`80ebdb6`) | Both `sahi coco evaluate` backends, including detection limits, custom thresholds and areas, empty results, exported metrics and SAHI's own parity tests. |
+
+The weekly and manual [upstream canary](../.github/workflows/upstream-canary.yml)
+runs the same checks against RF-DETR `develop`, the head of the closed
+[Ultralytics PR #26101](https://github.com/ultralytics/ultralytics/pull/26101)
+and SAHI `main`. The Ultralytics check exercises the proposed integration
+and makes no claim about support in a released Ultralytics package.
+The canary is separate from the required PR check. Before publishing, run
+it on `main` and investigate any failures.
 
 ## Differential tests for numerical parity
 
@@ -72,7 +123,8 @@ on tied detections, crowd regions, one-sided images and multiple detection caps.
 at 18:43 UTC on x86-64 Linux and Apple Silicon. Each job runs 4,096 polygons,
 180 boundary masks and 80 datasets per evaluation task, plus the replay
 corpus. Scheduled runs use the GitHub run ID as the seed across platforms.
-PRs that change the parity suite also run the extended profile with seed 26101.
+Pull requests that touch a path listed in `numeric-parity.yml` also run
+the extended profile with seed 26101. Manual runs accept a seed for replay.
 
 On a generated mismatch the test writes the original input before reducing
 it, then records the reduced input with the same differing output field.

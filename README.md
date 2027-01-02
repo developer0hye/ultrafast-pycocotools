@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/developer0hye/ultrafast-pycocotools/actions/workflows/ci.yml/badge.svg)](https://github.com/developer0hye/ultrafast-pycocotools/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ultrafast-pycocotools)](https://pypi.org/project/ultrafast-pycocotools/)
+[![conda-forge](https://img.shields.io/conda/vn/conda-forge/ultrafast-pycocotools)](https://anaconda.org/conda-forge/ultrafast-pycocotools)
 [![Python](https://img.shields.io/pypi/pyversions/ultrafast-pycocotools)](https://pypi.org/project/ultrafast-pycocotools/)
 [![License](https://img.shields.io/pypi/l/ultrafast-pycocotools)](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/LICENSE)
 
@@ -10,22 +11,18 @@ object detection, instance segmentation and keypoint detection. Ground-truth
 indexing, IoU/OKS matching and precision–recall accumulation run in a
 multithreaded Rust core (Rayon), exposed to Python through PyO3.
 
-- **Bit-exact metrics.** The complete `precision`, `recall` and `scores`
-  arrays are **bit-identical** to pycocotools on every tested input, not only
-  the rounded AP/AR summary.
-- **Fast.** On COCO val2017, **25–91× lower wall-clock time than pycocotools**,
-  10–15× lower than faster-coco-eval and 2.5–4.4× lower than hotcoco.
-- **Memory-efficient.** **59–86% lower peak RSS** than pycocotools, and the
-  lowest of all four evaluators on every task.
-- **Drop-in.** The same `COCO` / `COCOeval` API for `bbox`, `segm` and
-  `keypoints`, plus the LVIS federated protocol. Prebuilt wheels for Linux,
-  macOS and Windows (CPython 3.8–3.15 and 3.15t).
-- **Per-batch precision, recall and F1.** Scored from the same matching as
-  AP, per batch or accumulated over a validation loop: **0.26 ms** for a
-  16-image batch and **0.09 s** for all of COCO val2017, **52–780× and 27–580×
-  less time** than hotcoco, Ultralytics, TorchMetrics, supervision,
-  faster-coco-eval and pycocotools
-  ([comparison](#per-batch-precision-recall-and-f1)).
+- **Metric parity.** On the full COCO val2017 inputs below, the `precision`,
+  `recall`, `scores` and summary statistics from 0.1.21 match pycocotools
+  2.0.11 byte for byte.
+- **Release performance.** On [COCO val2017](#benchmarks), the 0.1.21 wheel
+  ran **53.5–167.6× faster** and used **60.1–86.5% less peak memory** than
+  pycocotools 2.0.11 across the three tasks on an Intel Core i5-10400.
+- **Drop-in API.** Use `COCO`, `COCOeval` and `mask` with boxes, instance masks
+  and keypoints. The evaluator also supports the LVIS federated protocol.
+- **Free-threaded Python.** Version 0.1.21 supports [CPython 3.15t](#free-threaded-python)
+  on PyPI and conda-forge.
+- **[Per-batch precision, recall and F1](#per-batch-precision-recall-and-f1).**
+  Score a batch or accumulate a validation run with the same matching rules as AP.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/developer0hye/ultrafast-pycocotools/main/docs/assets/readme-benchmark-dark.svg">
@@ -37,19 +34,41 @@ check parity on your own evaluation parameters and `COCOeval` subclasses.
 
 ## Installation
 
+### PyPI
+
 ```bash
-pip install ultrafast-pycocotools
+python -m pip install ultrafast-pycocotools
 ```
 
-Prebuilt wheels need no Rust compiler; NumPy is installed as a dependency.
-Other platforms build from source with a stable [Rust toolchain](https://rustup.rs/):
-`pip install git+https://github.com/developer0hye/ultrafast-pycocotools`.
+[0.1.21](https://pypi.org/project/ultrafast-pycocotools/0.1.21/) ships wheels
+for CPython 3.8–3.15 and 3.15t on Linux x86-64 and ARM64, Intel and Apple
+Silicon macOS, and Windows x64. NumPy is the only runtime dependency.
+Building from source requires a stable [Rust toolchain](https://rustup.rs/).
+
+### conda-forge
+
+[conda-forge](https://anaconda.org/conda-forge/ultrafast-pycocotools/files)
+provides 0.1.21 for Python 3.11–3.15 and 3.15t on `linux-64`, `osx-64`
+and `win-64`. For standard CPython 3.15, create a fresh environment with
+
+```bash
+conda create -n coco315 -c conda-forge python=3.15 ultrafast-pycocotools=0.1.21
+conda activate coco315
+```
 
 ### Free-threaded Python
 
-Version 0.1.21 adds CPython 3.15t wheels. In a fresh 3.15t environment,
-install with `python -m pip install "ultrafast-pycocotools>=0.1.21"` and run this check
-without setting `PYTHON_GIL` or `-X gil`.
+With an existing CPython 3.15t interpreter, run
+`python -m pip install "ultrafast-pycocotools>=0.1.21"`. To create a
+free-threaded environment with conda instead, run
+
+```bash
+conda create -n coco315t -c conda-forge python-freethreading=3.15 ultrafast-pycocotools=0.1.21
+conda activate coco315t
+```
+
+In a fresh interpreter, check the GIL before and after import. Leave
+`PYTHON_GIL` and `-X gil` unset so the check can detect a change.
 
 ```python
 import sys
@@ -59,14 +78,18 @@ assert not sys._is_gil_enabled()
 ```
 
 Use separate `COCO`, `COCOeval` and `DetectionMetrics` instances per worker.
-Keep input arrays and their backing storage read-only for the duration of a
-call. Avoid modifying shared annotations or changing global import aliases
-while workers are active. Other native modules, including some builds of the
-reference `pycocotools`, can enable the GIL when imported.
+Keep arrays, their backing storage and shared annotations read-only during
+calls. Register any process-wide import aliases before starting workers.
+Other native modules, including some builds of the reference `pycocotools`,
+can enable the GIL on import.
 
-A single evaluation already uses Rayon and releases the GIL during matching.
-See [measurements for independent calls](docs/benchmarks/free-threading.md). Benchmark your workload
-before combining Python threads with the shared Rayon pool.
+A single evaluation already uses Rayon and releases the GIL during native
+matching on standard Python. In a [3.15 vs 3.15t comparison](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/free-threading.md)
+on an i5-10400 with four Python workers and two Rayon threads, 256 independent
+mask encodes took 67.8 ms on 3.15 and 17.2 ms on 3.15t. Independent bbox and
+segmentation evaluations on a 93-image subset sped up by 1.07× and 1.03×.
+Measure your own workload before combining Python threads with the shared
+Rayon pool.
 
 ## Quick start
 
@@ -86,6 +109,24 @@ For LVIS, pass `lvis_style=True` to apply the federated annotation protocol
 official metric names (`AP`, `APr`, `APc`, `APf`, `AR@300`, ...). See the
 [LVIS guide](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/lvis.md).
 
+### Encode an instance mask
+
+For segmentation predictions, pass a two-dimensional `uint8` mask to
+`mask.encode`. A stack shaped `(height, width, count)` returns one RLE
+dictionary per plane. For JSON output, convert the compressed bytes to
+an ASCII string.
+
+```python
+import numpy as np
+from ultrafast_pycocotools import mask
+
+plane = np.zeros((480, 640), dtype=np.uint8)
+plane[30:80, 20:100] = 1
+rle = mask.encode(plane)
+np.testing.assert_array_equal(mask.decode(rle), plane)
+segmentation = {**rle, "counts": rle["counts"].decode("ascii")}
+```
+
 ### Use inside an existing framework
 
 If a training or validation framework imports `pycocotools` internally,
@@ -97,42 +138,65 @@ from ultrafast_pycocotools import init_as_pycocotools
 init_as_pycocotools()  # `import pycocotools` now resolves to ultrafast
 ```
 
-This patches `sys.modules` for the whole Python process.
+This patches `sys.modules` for the whole Python process. Call it once before
+starting worker threads.
 
 ## Benchmarks
 
-In paired release-mode source builds for 0.1.20 and 0.1.19 on full COCO
-val2017 (5,000 images, cached YOLO26n/YOLO26n-seg/YOLO26n-pose detections,
-median of six fresh processes per build in PR #44 CI), two-thread wall time
-fell by 8.1% on `bbox` (`0.249 → 0.229 s`), 15.1% on `segm`
-(`0.848 → 0.719 s`), 41.3% on `keypoints` (`0.282 → 0.165 s`, 50.7% at 1T),
-57.6% on `boundary` (`0.050 → 0.021 s`), and 27.3–40.7% across all LVIS
-configurations on GitHub `ubuntu-latest` (x86-64); and by 14.7% on `bbox`,
-15.4% on `segm` (28.3% at 1T), 55.6% on `keypoints` (`0.243 → 0.108 s`,
-59.8% at 1T), 72.7% on `boundary` (`0.056 → 0.015 s`), and 34.0–47.8% on
-LVIS on `macos-latest` (Apple Silicon), with identical output digests on every
-task. On full 5,000-image COCO val2017 `boundary` (Apple M2 release wheels),
-two-thread wall time dropped 13.2× (`10.18 → 0.77 s`) and peak RSS fell by
-994 MB (`1,597 → 603 MB`).
-[Paired measurements, workloads and limitations](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/v0120-optimizations.md)
+### Released wheels on COCO val2017
 
-COCO val2017 (all 5,000 images) with cached YOLO26n, YOLO26n-seg and
-YOLO26n-pose detections: 733,070 boxes, 724,953 instance masks and 134,663
-pose instances. Model inference is excluded; the timed region covers JSON
-parsing, ground-truth indexing, matching, accumulation and summarization.
+All four packages evaluated the same saved YOLO26n, YOLO26n-seg and YOLO26n-pose
+predictions on 5,000 images. The timer covers JSON loading, indexing, matching,
+accumulation and summary. It excludes model inference.
 
-| Task | pycocotools 2.0.11 | faster-coco-eval 1.8.0 | hotcoco 1.0.1 | **ultrafast 0.1.12** |
+| Task | pycocotools 2.0.11 | faster-coco-eval 1.8.1 | hotcoco 1.8.0 | ultrafast 0.1.21 |
 | --- | ---: | ---: | ---: | ---: |
-| bbox | 46.54 s · 1,926 MB | 7.40 s · 1,781 MB | 2.26 s · 2,308 MB | **0.51 s · 262 MB** |
-| segm | 50.88 s · 2,192 MB | 16.39 s · 2,630 MB | 5.43 s · 3,404 MB | **1.66 s · 556 MB** |
-| keypoints | 10.05 s · 604 MB | 4.66 s · 603 MB | 1.01 s · 643 MB | **0.41 s · 249 MB** |
-| Bit-identical to pycocotools | reference | ✗ (`precision` ≤ 2.2e-16 off on bbox/segm) | ✗ (`scores` differ on bbox/segm) | **✓ all tasks** |
+| Bounding boxes | 50.353 s · 1,972 MB | 7.564 s · 1,823 MB | 0.573 s · 432 MB | **0.300 s · 266 MB** |
+| Segmentation | 52.209 s · 2,244 MB | 16.150 s · 2,693 MB | 1.328 s · 611 MB | **0.881 s · 571 MB** |
+| Keypoints | 10.603 s · 618 MB | 4.699 s · 617 MB | 0.379 s · 180 MB | **0.198 s · 247 MB** |
+| Exact arrays and stats | Reference | 1 of 3 | 3 of 3 | 3 of 3 |
 
-Wall-clock time · peak RSS; median of 6 runs, each in a fresh process, on an
-Intel Core i5-10400 with a 2-thread pool (pycocotools is single-threaded),
-measured 2026-09-30.
-[Full report, method and raw data](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/i5-10400-v0112.md)
-· [All benchmarks, other hosts and historical results](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/README.md)
+The first three rows show median wall time and peak process memory (RSS)
+across six fresh processes on Linux with an Intel Core i5-10400, CPython
+3.12.14 and two threads per native pool. The reference pycocotools runs
+single-threaded. The last row counts tasks matching all reference arrays
+and statistics byte for byte. The largest difference for faster-coco-eval
+was 2.22 × 10⁻¹⁶ in `precision`.
+
+Other processes were busy during some runs, particularly for detection.
+The report includes the full range of times and retains all six samples.
+
+[Timings, CPU, array comparisons and raw samples](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/i5-10400-v0121.md)
+· [Other hosts and historical results](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/README.md)
+
+### Changes on main after 0.1.21
+
+[PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
+landed **after the 0.1.21 release**. The following measurements compare
+two release-mode source builds on the same i5-10400. For complete evaluations
+on CPython 3.15t with two Rayon threads, the median wall times were
+
+| COCO val2017 task | 0.1.21 code | With #49 | Time saved |
+| --- | ---: | ---: | ---: |
+| Detection (`bbox`) | 288.1 ms | 252.8 ms | 12.3% |
+| Segmentation (`segm`) | 942.4 ms | 838.4 ms | 11.0% |
+| Keypoints | 207.8 ms | 198.4 ms | 4.5% |
+
+**Mask encoding** converts a binary mask to COCO run-length encoding (RLE).
+On 256 real objects, `mask.encode` ran **10.77–11.09×** faster on single
+C-contiguous planes and 1.02–1.06× faster on Fortran-contiguous planes across
+the tested Python and thread settings. This operation is useful when exporting
+instance masks. Evaluation of predictions already stored as compressed RLE
+skips this encoding step.
+[Source builds, mask layouts and validation](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/evaluation-021.md)
+
+To try these changes in a fresh virtual environment with Git and stable
+Rust installed, build the merge commit. This build still reports version
+`0.1.21`, so keep it separate from the released wheel.
+
+```bash
+python -m pip install "git+https://github.com/developer0hye/ultrafast-pycocotools.git@34ca175c592f9bd3cedbc0a4da663ee89ff3db20"
+```
 
 ## Used by
 
@@ -148,7 +212,8 @@ measured 2026-09-30.
   [obss/sahi#1452](https://github.com/obss/sahi/pull/1452) and released in
   SAHI 0.12.7.
 
-Proposed integrations under review:
+Proposed integrations under review
+
 [torchvision](https://github.com/pytorch/vision/pull/9666) ·
 [TorchMetrics](https://github.com/Lightning-AI/torchmetrics/pull/3500) ·
 [SAM 3](https://github.com/facebookresearch/sam3/pull/620) ·
@@ -217,22 +282,17 @@ total = metric.compute()  # per_category / micro / macro, and the chosen score_t
   `COCOeval.detection_metrics()` computes the same metrics after
   `evaluate()`, with that evaluation's parameters.
 
-COCO val2017 with YOLO26n predictions, one thread, on an Intel Core i5-10400;
-each library computes its own metric (P/R/F1, F1 or AP), so the times are
-the cost of getting each library's numbers per batch:
+The 0.1.21 wheel scored NumPy batches of YOLO26n boxes at IoU 0.5 with
+one Rayon thread on the same i5-10400. These timings start with arrays in
+memory, use `batch_results=False` and include one final `compute()` call.
 
-| Library | 16-image batch | All 5,000 images in batches of 16 | Peak memory added by the 5,000 images |
+| Score handling | 16 images | 5,000 images in batches of 16 | Added peak RSS for 5,000 images |
 | --- | ---: | ---: | ---: |
-| **ultrafast-pycocotools** | **0.26 ms** | **0.09 s** | **34 MB** |
-| hotcoco 1.1.0 | 13 ms | 2.3 s | 578 MB |
-| Ultralytics 8.4.172 | 20 ms | 2.9 s | 145 MB |
-| TorchMetrics 1.9.0 (faster-coco-eval backend) | 30 ms | 9.1 s | 1,582 MB |
-| supervision 0.30.6 | 35 ms | 10.3 s | 74 MB |
-| faster-coco-eval 1.8.0 | 170 ms | 28.3 s | 1,623 MB |
-| pycocotools 2.0.11 | 197 ms | 44.7 s | 1,728 MB |
-| TorchMetrics 1.9.0 (pycocotools backend) | 200 ms | 49.7 s | 1,697 MB |
+| All detections | 0.287 ms | 77.70 ms | 29.2 MiB |
+| Best F1 | 0.452 ms | 116.92 ms | 39.7 MiB |
 
-[What each library computes, method and raw data](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/batch-metrics-comparison.md)
+[Batch measurements and method](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/i5-10400-v0121.md#batch-metrics)
+· [Historical comparison across libraries with different metric definitions](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/batch-metrics-comparison.md)
 · [Design](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/detection-metrics-design.md)
 
 ## Development
@@ -240,10 +300,10 @@ the cost of getting each library's numbers per batch:
 ```bash
 git clone https://github.com/developer0hye/ultrafast-pycocotools.git
 cd ultrafast-pycocotools
-pip install -e ".[test,lvis-test]"
+python -m pip install -e ".[test,lvis-test]"
 python bench/fetch_lvis_fixture.py
 python -m pytest -q
-cargo test -p ufcoco-core
+cargo test --locked --release -p ufcoco-core
 ```
 
 `python bench/reproduce.py quick --out bench/out/quick --verify-published quick`

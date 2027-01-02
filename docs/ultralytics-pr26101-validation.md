@@ -1,5 +1,10 @@
 # Ultralytics PR #26101: independent real-data validation
 
+[Ultralytics PR #26101](https://github.com/ultralytics/ultralytics/pull/26101)
+closed without merging. This report records tests of that proposal. The
+[downstream CI jobs](ci.md#downstream-integrations) still use the integration
+branch for compatibility checks.
+
 All 94 fresh-process measurements and diagnostics completed. The strict
 comparison passes for all returned validator metrics, fitness and complete
 precision/recall/score arrays. Detection, segmentation and pose full-validation

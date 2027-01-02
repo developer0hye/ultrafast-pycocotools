@@ -1,20 +1,27 @@
 # Benchmarks and validation reports
 
-The [project README](../../README.md) links the paired release comparison and the
-four-library COCO val2017 benchmark. Each
-report states its own version, host, inputs, method and raw evidence, so
-results from different reports should not be combined into one comparison.
+The [project README](../../README.md#benchmarks) separates published wheels
+from changes on `main`. Compare numbers within a single experiment. Different
+hosts, interpreter builds, inputs and timing boundaries can change the results.
 
 ## Current headline
 
-- [COCO val2017 on i5-10400, 0.1.12](i5-10400-v0112.md): pycocotools,
-  faster-coco-eval, hotcoco and ultrafast on identical YOLO26n bbox,
-  segmentation and pose predictions. This is the source of the README table.
-  The same measurement for [0.1.11](i5-10400-v0111.md) is kept for comparison.
+| Question | Report |
+| --- | --- |
+| How does the released 0.1.21 wheel compare with pycocotools, faster-coco-eval and hotcoco? | [Full COCO val2017 on an Intel Core i5-10400](i5-10400-v0121.md) and [batch metrics](i5-10400-v0121.md#batch-metrics) |
+| Can independent Python calls run with the GIL disabled? | [Standard 3.15 and free-threaded 3.15t](free-threading.md) |
+| What changed after 0.1.21? | [Mask encoding, detection, segmentation and pose](evaluation-021.md) |
+
+The earlier four-wheel comparisons for [0.1.12](i5-10400-v0112.md) and
+[0.1.11](i5-10400-v0111.md) retain their measured versions and results.
 
 ## Evaluation after 0.1.21
 
-- [Mask input layouts, detection, segmentation and pose](evaluation-021.md) compares paired source builds on CPython 3.12 and 3.15t, including full COCO val2017 results and 256 real object masks.
+[PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
+compares paired source builds on CPython 3.12 and 3.15t with one and two
+Rayon threads. The [individual mask operations](evaluation-021.md#individual-operations)
+use 256 real object masks. The [complete evaluations](evaluation-021.md#complete-evaluation)
+include file I/O over 5,000 images.
 
 ## 0.1.21 and free-threaded Python
 
@@ -52,7 +59,7 @@ results from different reports should not be combined into one comparison.
 ## Framework integrations
 
 - [RF-DETR](../rfdetr.md): metric replay with RF-DETR Nano predictions.
-- [Ultralytics PR #26101 validation (0.1.7)](../ultralytics-pr26101-validation.md)
+- [Ultralytics PR #26101 validation (0.1.7, closed proposal)](../ultralytics-pr26101-validation.md)
   · [Reviewer checklist](../ultralytics-review-checklist.md)
   · [Initial evaluator replacement (0.1.6)](../ultralytics.md)
 - [D-FINE-seg](../dfine-seg.md) · [Validator benchmark (0.1.6)](../benchmark-dfine-seg.md)

@@ -5,6 +5,18 @@ The fully synthetic check needs no downloads, images, model weights, or GPU.
 Every run writes input SHA-256 hashes, package versions, per-phase timings,
 peak memory where supported, full evaluation arrays, and a comparison report.
 
+## Choose a measurement
+
+- To reproduce the [README comparison](benchmarks/i5-10400-v0121.md#reproduce),
+  install the four pinned PyPI wheels in a fresh environment. Installing a
+  checkout into that environment would replace the wheel being timed.
+- To compare standard Python and 3.15t, follow the [independent-call
+  experiment](benchmarks/free-threading.md#method). Keep the reference
+  extension in its own process so it cannot change the GIL state of a worker.
+- To measure the [optimisations after 0.1.21](benchmarks/evaluation-021.md#reproduction),
+  use the two source builds and the same interpreter for both arms.
+- To validate your own checkout against pycocotools, follow the steps below.
+
 ## 1. Install
 
 From a checkout of this repository:

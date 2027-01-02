@@ -1,5 +1,9 @@
 # Mask encoding optimization (0.1.7)
 
+This report covers the 0.1.7 optimisation. For a comparison of C-order,
+Fortran-order and stacked masks after 0.1.21, see the
+[mask encoder measurements](benchmarks/evaluation-021.md#individual-operations).
+
 The published 0.1.7 release includes the dense-mask encoding optimization identified in
 the [D-FINE-seg baseline](benchmark-dfine-seg.md). It is **not included in
 the published 0.1.6 wheel**. The original benchmark wheels retained version

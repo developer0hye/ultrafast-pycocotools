@@ -16,7 +16,7 @@ BACKENDS = [('pycocotools', 'pycocotools'), ('faster', 'faster-coco-eval'),
 DISTRIBUTIONS = {'pycocotools': 'pycocotools', 'faster': 'faster-coco-eval',
                  'hotcoco': 'hotcoco', 'ufcoco': 'ultrafast-pycocotools'}
 TASKS = [('bbox', 'Bounding boxes'), ('segm', 'Segmentation'), ('keypoints', 'Keypoints')]
-METRICS = [('wall_total', 'Wall time (s)', '{:.2f}'), ('peak_rss_mb', 'Peak RSS (MB)', '{:,.0f}')]
+METRICS = [('wall_total', 'Wall time (s)', '{:.3f}'), ('peak_rss_mb', 'Peak RSS (MB)', '{:,.0f}')]
 THEMES = {
     'light': dict(surface='#fcfcfb', text='#0b0b0b', muted='#52514e', grid='#e4e3df',
                   accent='#2a78d6', neutral='#8d8c86'),
@@ -33,6 +33,7 @@ def plot(result, theme, out):
     colors = THEMES[theme]
     summary, threads = result['summary'], result['threads'][0]
     plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 10, 'svg.fonttype': 'none',
+                         'svg.hashsalt': 'ultrafast-pycocotools-readme',
                          'text.color': colors['text'], 'axes.labelcolor': colors['muted'],
                          'xtick.color': colors['muted'], 'ytick.color': colors['text']})
     fig, axes = plt.subplots(2, 3, figsize=(12, 5.4), facecolor=colors['surface'])
@@ -62,11 +63,14 @@ def plot(result, theme, out):
                          for key, _ in BACKENDS)
     fig.text(.12, .94, 'COCO val2017 evaluation, 5,000 images (lower is better)',
              fontsize=13, weight='bold', color=colors['text'])
-    fig.text(.12, .89, f'{cpu_name(result["cpu"])} · {threads} threads · median of {result["rounds"]} fresh processes'
-             ' · JSON loading included', fontsize=9, color=colors['muted'])
+    fig.text(.12, .89, f'{cpu_name(result["cpu"])} · {threads} threads per native pool · pycocotools single-threaded'
+             f' · median of {result["rounds"]} runs · JSON loading included', fontsize=9, color=colors['muted'])
     fig.text(.12, .02, versions, fontsize=8, color=colors['muted'])
-    fig.savefig(out, facecolor=colors['surface'])
+    fig.savefig(out, facecolor=colors['surface'], metadata={'Date': None})
     plt.close(fig)
+    # Matplotlib leaves spaces at the ends of multiline SVG path coordinates.
+    lines = out.read_text(encoding='utf-8').splitlines()
+    out.write_bytes(''.join(line.rstrip() + '\n' for line in lines).encode('utf-8'))
 
 
 def main():

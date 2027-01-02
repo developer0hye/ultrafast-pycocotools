@@ -1,5 +1,11 @@
 # Mask encoding and evaluator costs after 0.1.21
 
+[PR #49](https://github.com/developer0hye/ultrafast-pycocotools/pull/49)
+merged into `main` **after** the [0.1.21 tag](https://github.com/developer0hye/ultrafast-pycocotools/releases/tag/v0.1.21).
+This report measures the effect of changing the source at a fixed Python
+version and thread count. The [wheel comparison](i5-10400-v0121.md) and
+[free-threading experiment](free-threading.md) answer separate questions.
+
 For a single binary mask in C order, the public encoder improved by **10.77–11.09×** on a sample of 256 real objects. Fortran-order masks already ran in about 23 microseconds. Faster mask encoding does not directly accelerate evaluation of JSON files that already contain compressed RLE.
 
 On the complete 5,000-image validation set, all three tasks improved. On free-threaded Python with two Rayon threads the wall time fell by **12.3% for detection, 11.0% for segmentation and 4.5% for keypoints**. The tenfold target remains open for complete evaluations. These numbers compare source builds on one host.
@@ -81,10 +87,21 @@ Each configuration used six pairs of fresh processes with alternating order. Ben
 
 [Raw paired measurements](../../bench/results/evaluation-021)
 
+From the repository root, follow the [wheel comparison setup](i5-10400-v0121.md#reproduce)
+through the `uv pip install` step to prepare the archive and the 3.12 driver.
+For each source revision above, use a separate checkout and virtual environment.
+In that checkout, run `maturin build --release --locked --strip -i /path/to/venv/bin/python`
+and install the resulting wheel and the matching NumPy version into that
+environment. Use the same interpreter version for both builds. Set `BASE`
+and `NEW` to the absolute paths of their respective Python executables.
+Use a fresh output directory for each interpreter pair.
+
 ```bash
-python bench/ab_builds.py --inputs "$INPUTS" --base "$BASE" --new "$NEW" \
+INPUTS="$PWD/ultralytics-pr26101-evidence-20260909/inputs"
+driver=.venv-readme/bin/python
+"$driver" bench/ab_builds.py --inputs "$INPUTS" --base "$BASE" --new "$NEW" \
   --threads 1 2 --tasks bbox segm keypoints --rounds 6 --out files
-python bench/paired_masks.py "$INPUTS/instances_val2017.json" \
+"$driver" bench/paired_masks.py "$INPUTS/instances_val2017.json" \
   --base "$BASE" --new "$NEW" --rounds 6 --out masks.json
 ```
 

@@ -397,10 +397,13 @@ python bench/profile_memory.py --gt gt.json --dt dt.json --iou-type segm
 
 `profile_engine.py` reports:
 
-- **Extraction:** `read` needs the GIL; `rasterise` does not. They overlap and
-  must not be added. A large `read_blocked` suggests a rasterization bottleneck;
-  zero indicates that reading is slower in that measurement.
-- **Evaluation:** phase durations are summed across workers. Comparison with
+- **Extraction.** The calling thread reads Python objects with an attached
+  thread state. Standard Python requires the GIL here. The Rust rasteriser
+  can work independently. On the current [dictionary path](../DESIGN.md#dictionary-extraction),
+  only multi-chunk inputs overlap reading and rasterisation. A high
+  `read_blocked` can indicate back pressure. A zero value can also mean
+  that no channel was needed.
+- **Evaluation.** Phase durations are summed across workers. Comparison with
   wall time indicates parallel overlap, reported as parallel speedup.
 
 `profile_memory.py` reports per-phase RSS deltas, optional Python allocation
