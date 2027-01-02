@@ -1,14 +1,15 @@
 # Benchmarks and validation reports
 
-The [project README](../../README.md#benchmarks) separates the 0.1.21 wheel comparison
-from paired source builds for 0.1.22. Compare numbers within a single experiment. Different
+The [project README](../../README.md#benchmarks) compares the source build after
+0.1.22 with three published wheels. Compare numbers within a single experiment. Different
 hosts, interpreter builds, inputs and timing boundaries can change the results.
 
 ## Current headline
 
 | Question | Report |
 | --- | --- |
-| How does the released 0.1.21 wheel compare with pycocotools, faster-coco-eval and hotcoco? | [Full COCO val2017 on an Intel Core i5-10400](i5-10400-v0121.md) and [batch metrics](i5-10400-v0121.md#batch-metrics) |
+| How does the source build compare with pycocotools, faster-coco-eval and hotcoco? | [COCO val2017 on an Intel Core i5-10400, commit bda55b6](i5-10400-bda55b6.md) |
+| Where are the 0.1.21 wheel results? | [Full COCO val2017](i5-10400-v0121.md) and [batch metrics](i5-10400-v0121.md#batch-metrics) |
 | Can independent Python calls run with the GIL disabled? | [Standard 3.15 and free-threaded 3.15t](free-threading.md) |
 | How much memory does keypoint evaluation use after 0.1.22? | [Streaming keypoint results and hotcoco comparison](keypoint-memory.md) |
 | What changed in 0.1.22? | [Mask encoding, detection, segmentation and pose](evaluation-021.md) |

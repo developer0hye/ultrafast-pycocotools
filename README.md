@@ -15,12 +15,12 @@ multithreaded Rust core (Rayon), exposed to Python through PyO3.
   evaluation for detection, segmentation and keypoints. On a sample of 256
   COCO objects, encoding a single C-contiguous mask was 10.77–11.09× faster
   than in 0.1.21. The full evaluation gains are smaller and shown below.
-- **Metric parity.** On the full COCO val2017 inputs below, the `precision`,
-  `recall`, `scores` and summary statistics from 0.1.21 match pycocotools
-  2.0.11 byte for byte.
-- **Wheel comparison.** On [COCO val2017](#benchmarks), the 0.1.21 wheel
-  ran **53.5–167.6× faster** and used **60.1–86.5% less peak memory** than
-  pycocotools 2.0.11 across the three tasks on an Intel Core i5-10400.
+- **Metric parity.** On [COCO val2017](#benchmarks), `precision`, `recall`,
+  `scores` and summary statistics matched pycocotools 2.0.11 byte for byte
+  on all three tasks.
+- **Performance on main.** The source build at [`bda55b6`](https://github.com/developer0hye/ultrafast-pycocotools/commit/bda55b6a3b176a437a77d8aa0151d53b0e03314d)
+  ran **50.7–173.5× faster** and used **71.3–86.1% less peak memory** than
+  pycocotools 2.0.11 on an Intel Core i5-10400.
 - **Drop-in API.** Use `COCO`, `COCOeval` and `mask` with boxes, instance masks
   and keypoints. The evaluator also supports the LVIS federated protocol.
 - **Free-threaded Python.** Since 0.1.21 we support [CPython 3.15t](#free-threaded-python)
@@ -29,9 +29,12 @@ multithreaded Rust core (Rayon), exposed to Python through PyO3.
   Score a batch or accumulate a validation run with the same matching rules as AP.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/developer0hye/ultrafast-pycocotools/main/docs/assets/readme-benchmark-dark.svg">
-  <img alt="COCO val2017 evaluation time and peak memory for pycocotools, faster-coco-eval, hotcoco and ultrafast-pycocotools" src="https://raw.githubusercontent.com/developer0hye/ultrafast-pycocotools/main/docs/assets/readme-benchmark-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/developer0hye/ultrafast-pycocotools/main/docs/assets/readme-benchmark-dark.svg?v=bda55b6">
+  <img alt="COCO val2017 evaluation time and peak memory for pycocotools, faster-coco-eval, hotcoco and ultrafast-pycocotools built from main at bda55b6" src="https://raw.githubusercontent.com/developer0hye/ultrafast-pycocotools/main/docs/assets/readme-benchmark-light.svg?v=bda55b6">
 </picture>
+
+The chart uses [the source build at `bda55b6`](#benchmarks), which includes the
+[keypoint memory improvement](#keypoint-memory-after-0122) made after 0.1.22.
 
 **Status:** alpha. Before replacing the reference evaluator in your pipeline,
 check parity on your own evaluation parameters and `COCOeval` subclasses.
@@ -149,41 +152,40 @@ starting worker threads.
 
 ## Benchmarks
 
-### Keypoint memory after 0.1.22
+### COCO val2017 on main
 
-On 5,000 COCO val2017 images, passing the YOLO26n-pose prediction file to
-`loadRes` reduced peak RSS from **246.8 MB to 170.0 MB** with the new loader
-in matched two-thread source builds. The hotcoco 1.8.0 wheel used 179.2 MB
-in the same run. This change is available from source.
-[Timing, CPU cost and supported inputs](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/keypoint-memory.md)
+We built ultrafast from [`bda55b6`](https://github.com/developer0hye/ultrafast-pycocotools/commit/bda55b6a3b176a437a77d8aa0151d53b0e03314d)
+and installed the other three evaluators from PyPI. All four read the same
+YOLO26n, YOLO26n-seg and YOLO26n-pose predictions for 5,000 images. Wall
+time covers loading both JSON files, indexing, matching, accumulation and
+summary. Model inference is excluded.
 
-### Released wheels on COCO val2017 (0.1.21)
-
-This comparison uses the previous release. See [the 0.1.22 source comparison](#improvements-in-0122) for the changes in this release.
-
-All four packages evaluated the same saved YOLO26n, YOLO26n-seg and YOLO26n-pose
-predictions on 5,000 images. The timer covers JSON loading, indexing, matching,
-accumulation and summary. It excludes model inference.
-
-| Task | pycocotools 2.0.11 | faster-coco-eval 1.8.1 | hotcoco 1.8.0 | ultrafast 0.1.21 |
+| Task | pycocotools 2.0.11 | faster-coco-eval 1.8.1 | hotcoco 1.8.0 | ultrafast bda55b6 |
 | --- | ---: | ---: | ---: | ---: |
-| Bounding boxes | 50.353 s · 1,972 MB | 7.564 s · 1,823 MB | 0.573 s · 432 MB | **0.300 s · 266 MB** |
-| Segmentation | 52.209 s · 2,244 MB | 16.150 s · 2,693 MB | 1.328 s · 611 MB | **0.881 s · 571 MB** |
-| Keypoints | 10.603 s · 618 MB | 4.699 s · 617 MB | 0.379 s · 180 MB | **0.198 s · 247 MB** |
+| Bounding boxes | 47.752 s · 1,973 MB | 7.029 s · 1,824 MB | 0.560 s · 433 MB | **0.275 s · 274 MB** |
+| Segmentation | 56.146 s · 2,245 MB | 17.831 s · 2,694 MB | 1.391 s · 611 MB | **0.869 s · 578 MB** |
+| Keypoints | 10.524 s · 619 MB | 4.727 s · 618 MB | 0.380 s · 181 MB | **0.207 s · 178 MB** |
 | Exact arrays and stats | Reference | 1 of 3 | 3 of 3 | 3 of 3 |
 
-The first three rows show median wall time and peak process memory (RSS)
-across six fresh processes on Linux with an Intel Core i5-10400, CPython
-3.12.14 and two threads per native pool. The reference pycocotools runs
-single-threaded. The last row counts tasks matching all reference arrays
-and statistics byte for byte. The largest difference for faster-coco-eval
-was 2.22 × 10⁻¹⁶ in `precision`.
+Each cell gives the median wall time and peak process memory (RSS) from
+six fresh processes on Linux with an Intel Core i5-10400, CPython 3.12.14
+and two threads per native pool. The reference pycocotools runs single-threaded.
+The last row counts tasks with byte-identical arrays and summary statistics.
+The largest difference for faster-coco-eval was 2.22 × 10⁻¹⁶ in `precision`.
 
-Other processes were busy during some runs, particularly for detection.
-The report includes the full range of times and retains all six samples.
+[CPU time, ranges and method](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/i5-10400-bda55b6.md)
+· [All samples](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/bench/results/readme-i5-bda55b6/summary.json)
+· [0.1.21 wheel comparison](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/i5-10400-v0121.md)
+· [Other reports](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/README.md)
 
-[Timings, CPU, array comparisons and raw samples](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/i5-10400-v0121.md)
-· [Other hosts and historical results](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/README.md)
+### Keypoint memory after 0.1.22
+
+Passing the prediction filename to `loadRes` lets the new loader stream
+keypoints. In a separate experiment with matched two-thread source builds,
+median peak RSS fell from **246.8 MB to 170.0 MB**. The chart uses the
+four-library run above, where ultrafast used **177.6 MB** and hotcoco used
+**180.7 MB**. The published 0.1.22 wheel predates this change.
+[Keypoint measurements and supported inputs](https://github.com/developer0hye/ultrafast-pycocotools/blob/main/docs/benchmarks/keypoint-memory.md)
 
 ### Improvements in 0.1.22
 
